@@ -184,22 +184,31 @@ def mode_nas(report: dict, seconds: float = 2.0) -> bool:
         report["nas"] = {"ok": False, "skipped": True, "reason": str(exc)}
         return False
 
-    lineage = nas.search(sample, config.T2_NS)
-    # An empty result is legitimate when the constraint set is unsatisfiable.
-    # What must hold is that the lineage is recorded and reproducible.
+    # Search by measuring a bounded sample with a real deadline task, so L(a) is
+    # observed rather than modelled. The modelled search is kept for the full
+    # space; this one is what the gate reports.
+    lineage = nas.search_measured(tau_ns=config.T2_NS, samples=6, periods=300)
+    history = lineage.history[0] if lineage.history else {}
+    admissible = history.get("admissible", 0)
+
     recorded = bool(lineage.seed == config.NAS_SEED and lineage.evaluated > 0)
     report["nas"] = {
         "ok": recorded,
-        "baseline_p99_ns": sample.p99_ns,
+        "mode": "measured",
         "tau_2_ns": config.T2_NS,
         "feasible": bool(lineage.best),
         "best": lineage.best,
         "best_fitness": lineage.best_fitness,
         "evaluated": lineage.evaluated,
+        "admissible": admissible,
         "seed": lineage.seed,
+        "measured": [
+            {k: v for k, v in m.items() if k != "measured"}
+            for m in history.get("measured", [])
+        ],
         "note": (
-            "no admissible genome" if not lineage.best
-            else "admissible genome found"
+            "no admissible genome at tau_2" if not lineage.best
+            else f"admissible genome found ({admissible} of {lineage.evaluated})"
         ),
     }
     return recorded
