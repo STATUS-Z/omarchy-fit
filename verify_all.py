@@ -159,16 +159,24 @@ def mode_behavioral(report: dict, seconds: float = 3.0) -> bool:
         parsed = json.loads(out)
     except json.JSONDecodeError:
         pass
-    sample = parsed.get("sample") or {}
+    # verify_behavior.py now reports a pooled deadline run, not a CFS sample.
+    pooled = parsed.get("pooled") or {}
+    runs = parsed.get("runs") or []
+    first = runs[0] if runs else {}
     report["behavioral"] = {
         "ok": code == 0,
         "verdict": parsed.get("verdict", "unknown"),
+        "policy": "SCHED_DEADLINE" if first else "",
         "miss_rate": parsed.get("miss_rate"),
-        "p50_ns": sample.get("p50_ns"),
-        "p95_ns": sample.get("p95_ns"),
-        "p99_ns": sample.get("p99_ns"),
-        "misses": sample.get("misses"),
-        "samples": sample.get("samples"),
+        "ci95_upper": parsed.get("ci95_upper"),
+        "periods": pooled.get("periods"),
+        "misses": pooled.get("misses"),
+        "runs": pooled.get("runs"),
+        "runtime_ns": first.get("runtime_ns"),
+        "deadline_ns": first.get("deadline_ns"),
+        "work_ns": first.get("work_ns"),
+        "lateness_p99_ns": first.get("p99_ns"),
+        "lateness_max_ns": first.get("max_ns"),
     }
     return code == 0
 
@@ -341,8 +349,14 @@ def main() -> int:
         results["contract"] = mode_contract(report)
     if args.mode in ("transport", "all"):
         results["transport"] = mode_transport(report)
-    if args.mode in ("identity", "all"):
+    if args.mode == "identity":
         results["identity"] = mode_identity(report)
+    elif args.mode == "all":
+        # BPF map creation needs root. `all` is the unprivileged suite, so this
+        # is reported as skipped rather than failing the whole run — the same
+        # rule `behavioral` and `nas` already follow.
+        report["identity"] = {"ok": None, "skipped": True,
+                              "reason": "needs root; run: sudo verify_all.py identity"}
     if args.mode == "behavioral":
         results["behavioral"] = mode_behavioral(report, args.seconds)
     elif args.mode == "all":

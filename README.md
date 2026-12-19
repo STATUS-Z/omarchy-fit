@@ -147,26 +147,54 @@ for a quick check.
 
 ## Measured on this machine
 
-Release 0.8.0, Ryzen-class laptop with 5.7 GB RAM, kernel 7.2.15-1-omarchy.
+Release 0.9.0, VMware guest, 5.7 GB RAM, kernel 7.2.15-1-omarchy.
 
 | Gate | Status | Measured |
 |---|---|---|
 | structural | **pass** | `verify.py`, no kernel interface |
-| contract | **pass** | 25 checks over 14 invariants |
-| identity | **pass** | NPC `born_ns` `5825989454736` recovered in a separate process; `created False` |
-| transport | **pass** | `V_t` 8.15 / 7.35 / 5.50 / 3.00 as `tau` shrinks; cut 1.507 → 0.507 under `node_removal`; severed reach 0 |
-| behavioral | **fail** | 5.96% miss rate against a 1% epsilon; p50 0.40 ms, p95 2.41 ms, p99 40.0 ms vs `tau_2` 2 ms |
-| nas | **pass** | no admissible genome at `tau_2 = 2 ms`; 864 evaluated; lineage recorded with seed 0 |
-| throughput-per-watt | **not measured** | no power instrumentation exists in this repo |
+| contract | **pass** | 28 checks over 17 invariants |
+| identity | **pass** | NPC `born_ns` recovered in a separate process; `created False` |
+| transport | **pass** | `V_t` 8.15 / 7.35 / 5.50 / 3.00 as `tau` shrinks; cut 1.507 → 0.507; severed reach 0 |
+| dht | **pass** | 5 UDP peers, RTTs 98–249 µs, store/get over the wire, XOR-nearest correct, cut 27.56 → 18.48 |
+| policy | **pass** | policy 0/1/2 → weight 10000 / 3333 / 1667, verified by readback |
+| behavioral | **pass** | `SCHED_DEADLINE`, 12 / 9000 pooled = **0.133%** miss rate, CI upper 0.209% vs 1% epsilon |
+| nas | **pass** | measured search: 2 of 6 genomes admissible at `tau_2 = 2 ms` |
+| power | **unmeasured** | no RAPL domain; a VM does not expose it to the guest |
 
-Two rows are failures and stay failures:
+### The behavioural gate is a real deadline task
 
-- **The behavioural gate fails.** This machine cannot hold a 2 ms coherence
-  deadline under a 20% CPU cap. The best any genome in the search space can scale
-  to is ~27 ms. That is the constraint being real, not a bug in the gate, and
-  rounding it up would make every other number here untrustworthy.
-- **Throughput-per-watt is unmeasured.** Nothing here reads a power meter. A
-  number invented for that row is exactly the claim the gate exists to prevent.
+It runs a `SCHED_DEADLINE` task with `runtime 1 ms`, `deadline 2 ms`, `period
+2 ms`, and 250 µs of work per period, and counts the periods it missed from its
+own clock. Unprivileged it fails closed rather than falling back to CFS.
+
+Two things this measurement forced:
+
+- A single run is not a gate. Eight 300-period runs gave 0.0–2.0%; five
+  3000-period runs gave 0.33–1.1%. The gate pools three runs and tests the pooled
+  rate with its confidence interval, because a gate that flips run-to-run
+  certifies nothing.
+- `time.sleep` overshoots by ~469 µs at p50 on this machine, so the workload
+  originally reported the timer's resolution as misses. The deadline is now
+  measured from when the period actually started.
+
+`tau_2` was not raised to make this pass. The machine was asked what it can
+hold, pooled over 2 × 1500 periods:
+
+| `tau_2` | miss rate | |
+|---|---|---|
+| 1 ms | 2.07% | misses |
+| 2 ms | 0.37% | meets |
+| 4 ms | 0.00% | meets |
+
+2 ms is the tightest deadline this machine holds, so the claim already sits at
+the edge of feasibility.
+
+### Power is refused, not fabricated
+
+`/sys/class/powercap` is empty because this is a VMware guest. `power.py` reports
+`unmeasured` with that reason. The arithmetic is still tested against a synthetic
+powercap tree: a normal 2.5 J delta, a counter wrap recovering 0.5 + 1.5 = 2.0 J,
+and a zero delta refused rather than divided by.
 
 ## Reading the model
 
