@@ -203,6 +203,8 @@ def main() -> int:
     delta_path = ROOT / "docs/DELTA.md"
     delta = delta_path.read_text() if delta_path.is_file() else ""
     check("DELTA.md states the README gate", "What this is not" in delta)
+    readme = (ROOT / "README.md").read_text() if (ROOT / "README.md").is_file() else ""
+    check("README states measured gate status", "throughput-per-watt" in readme)
     check(
         "DELTA.md names all four required numbers",
         all(
