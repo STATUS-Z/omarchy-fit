@@ -1,0 +1,132 @@
+# Invariants the full delta must satisfy.
+#
+# Every entry is machine-readable so verify_delta.py can check that the code
+# which claims to implement it actually exposes the named symbol. `status` is
+# honest by construction: `pending` means the symbol does not exist yet, and
+# verify_delta.py fails if a `pending` invariant has a symbol that resolves.
+#
+# gate values:
+#   contract   - checked by verify_delta.py with no kernel interface
+#   behavioral - needs the induction harness; manual or self-hosted CI
+#   identity   - needs a daemon restart with pinned maps
+#   transport  - needs the local backend only
+#   nas        - needs a recorded lineage
+
+schema_version: 1
+
+invariants:
+
+  - id: I1-identity-persistence
+    statement: >
+      An NPC keeps the same identity, generation, and memory record across a
+      daemon restart.
+    gate: identity
+    status: pending
+    symbol: npc.reload
+    requires: [npc.spawn, npc.snapshot]
+
+  - id: I2-explicit-retirement
+    statement: >
+      An NPC leaves the population only through an explicit retire call, never
+      by falling out of a snapshot.
+    gate: identity
+    status: pending
+    symbol: npc.retire
+
+  - id: I3-deadline-is-hard
+    statement: >
+      A task with runtime, deadline, and period that misses its deadline has
+      lost work irreversibly. The scheduler reports a miss count rather than
+      retrying.
+    gate: behavioral
+    status: pending
+    symbol: deadline.set_deadline
+
+  - id: I4-induction-is-bounded
+    statement: >
+      The induction harness runs inside an isolated child cgroup with its own
+      cpu.max and memory.max, a watchdog, and a hard duration cap. It never
+      writes limits to the root cgroup.
+    gate: behavioral
+    status: pending
+    symbol: induction.measure
+
+  - id: I5-induction-has-dry-run
+    statement: >
+      The induction harness can report its plan without perturbing the host.
+    gate: contract
+    status: pending
+    symbol: induction.plan
+
+  - id: I6-capacity-is-deadline-clipped
+    statement: >
+      V_t(tau) counts only capacity usable before tau. Capacity arriving after
+      tau_2 contributes zero.
+    gate: transport
+    status: pending
+    symbol: fabric.usable_capacity
+
+  - id: I7-reach-is-computed
+    statement: >
+      reach_t is derived from a minimum cut over an actual transport graph
+      under a stated adversary, never asserted as a constant.
+    gate: transport
+    status: pending
+    symbol: reach.min_cut
+
+  - id: I8-transport-is-an-interface
+    statement: >
+      The transport layer is a protocol with a local backend. No claim of a
+      remote DHT or pooled remote memory is made by this repository.
+    gate: contract
+    status: pending
+    symbol: transport.Transport
+
+  - id: I9-genome-is-bounded
+    statement: >
+      The NAS genome is finite and small: admission width, deadline margin,
+      prefetch depth, decoder pruning, and NPC policy. Selection culls on
+      latency, size, and accuracy.
+    gate: nas
+    status: pending
+    symbol: nas.evaluate
+
+  - id: I10-selection-is-reproducible
+    statement: >
+      A NAS run records its seed and lineage so the reported result can be
+      re-derived on the same machine profile.
+    gate: nas
+    status: pending
+    symbol: nas.record_lineage
+
+  - id: I11-control-plane-is-unaware
+    statement: >
+      The control plane may read deadline and transport metadata but never the
+      payload of the coherence layer.
+    gate: contract
+    status: pending
+    symbol: unawareness.assert_disjoint
+
+  - id: I12-scheduler-fallback-is-honest
+    statement: >
+      When sched_ext is unavailable the scheduler uses the cgroup/deadline
+      fallback and records which backend is active in bundle.json.
+    gate: contract
+    status: pending
+    symbol: scheduler.active_backend
+
+  - id: I13-structure-is-not-a-benchmark
+    statement: >
+      The existing verify.py checks structure only. It must keep passing, and
+      it must not be presented as evidence of a measured speedup.
+    gate: contract
+    status: active
+    symbol: verify.main
+
+  - id: I14-bundle-is-projected
+    statement: >
+      bundle.json carries the full schema; model.json remains a compatibility
+      projection of it and stays readable by existing consumers.
+    gate: contract
+    status: pending
+    symbol: bundle.Bundle
