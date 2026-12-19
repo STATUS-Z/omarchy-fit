@@ -5,14 +5,18 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 LIB=/usr/local/lib/omarchy-fit
 STATE=/var/lib/omarchy-fit
-MODULES="config.py sigs.py cgraph.py taxonomy.py polytope.py hierarchy.py prestage.py trfeed.py fitd.py"
+MODULES="config.py sigs.py cgraph.py taxonomy.py polytope.py hierarchy.py prestage.py trfeed.py fitd.py bundle.py deadline.py induction.py npc.py scheduler.py transport.py fabric.py reach.py nas.py unawareness.py"
+TOOLS="verify.py verify_delta.py verify_behavior.py verify_all.py"
 
 install -d "$LIB" "$STATE" /etc/omarchy-fit
 for m in $MODULES; do
   install -m 0644 "$ROOT/$m" "$LIB/$m"
 done
 install -m 0644 "$ROOT/systemd/omarchy-fit.service" /etc/systemd/system/omarchy-fit.service
-install -m 0755 "$ROOT/verify.py" "$LIB/verify.py"
+install -m 0644 "$ROOT/systemd/omarchy-fit-induction.service" /etc/systemd/system/omarchy-fit-induction.service
+for t in $TOOLS; do
+  [ -f "$ROOT/$t" ] && install -m 0755 "$ROOT/$t" "$LIB/$t"
+done
 
 # /tmp on tmpfs. Tagged so a re-run is a no-op and so removal is obvious.
 if ! grep -q 'omarchy-fit tmpfs' /etc/fstab 2>/dev/null; then
@@ -26,7 +30,15 @@ systemctl daemon-reload
 systemctl enable --now omarchy-fit.service
 
 if python3 "$LIB/verify.py" --quiet; then
-  echo "omarchy-fit installed; module self-check passed"
+  if [ -f "$ROOT/bpf/npc.o" ]; then
+  install -d /usr/local/lib/omarchy-fit/bpf
+  install -m 0644 "$ROOT/bpf/npc.o" /usr/local/lib/omarchy-fit/bpf/npc.o
+  echo "installed the NPC BPF object"
+else
+  echo "note: bpf/npc.o not built; run bpf/build.sh to enable NPC observation"
+fi
+
+echo "omarchy-fit installed; module self-check passed"
 else
   echo "omarchy-fit installed; module self-check FAILED (run: python3 $LIB/verify.py)"
 fi

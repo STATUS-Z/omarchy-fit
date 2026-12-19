@@ -1,0 +1,36 @@
+[Unit]
+Description=omarchy-fit induction run (bounded stress, never at boot)
+Documentation=https://github.com/STATUS-Z/omarchy-fit
+# Deliberately not pulled in by anything. An induction run perturbs the host on
+# purpose, so it must be started by a person, not by boot.
+After=multi-user.target
+ConditionPathExists=/sys/fs/cgroup/cgroup.controllers
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+# The harness is the only thing that may run here, and it caps itself in
+# config.INDUCTION_MAX_SECONDS. The unit adds a second, harder ceiling.
+ExecStart=/usr/bin/python3 /usr/local/lib/omarchy-fit/verify_behavior.py --run --seconds 10
+TimeoutStartSec=60
+
+# Least privilege. The stressor needs to write cgroup files and nothing else.
+User=root
+ProtectSystem=strict
+# Only the cgroup tree is writable, and only the induction subtree is used.
+ReadWritePaths=/sys/fs/cgroup
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=false
+# Capabilities actually used: cgroup writes need DAC override on root-owned
+# files; the deadline path needs SYS_NICE. Nothing else.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SYS_NICE CAP_SYS_ADMIN
+AmbientCapabilities=
+
+# A runaway stressor must not be able to take the machine with it.
+MemoryMax=768M
+TasksMax=64
+CPUQuota=50%
+
+[Install]
+# No WantedBy: this unit is started explicitly, never enabled at boot.
