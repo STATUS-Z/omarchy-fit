@@ -21,17 +21,17 @@ invariants:
       An NPC keeps the same identity, generation, and memory record across a
       daemon restart.
     gate: identity
-    status: pending
-    symbol: npc.reload
-    requires: [npc.spawn, npc.snapshot]
+    status: active
+    symbol: npc.open_or_create
+    requires: [npc.NPCMap.reload, npc.NPCMap.snapshot]
 
   - id: I2-explicit-retirement
     statement: >
       An NPC leaves the population only through an explicit retire call, never
       by falling out of a snapshot.
     gate: identity
-    status: pending
-    symbol: npc.retire
+    status: active
+    symbol: npc.NPCMap.retire
 
   - id: I3-deadline-is-hard
     statement: >
