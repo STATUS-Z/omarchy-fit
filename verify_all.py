@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""The gate runner. Prints measured numbers, not just pass/fail.
+
+`verify.py` checks structure. `verify_delta.py` checks the contract. This checks
+behaviour, identity, transport, and the search — one mode at a time, so a
+privileged mode can be run deliberately rather than as a side effect of running
+everything.
+
+    python3 verify_all.py structural      # no privileges, no kernel interface
+    python3 verify_all.py contract        # the umbrella contract
+    python3 verify_all.py transport       # local backend only
+    python3 verify_all.py identity        # needs BPF; pins a map
+    python3 verify_all.py behavioral      # needs root; induces real load
+    python3 verify_all.py nas             # needs behavioral first
+
+`all` runs the unprivileged modes and reports the privileged ones as skipped,
+because silently running an induction stressor when someone asked for a quick
+check would be a poor default.
+
+Every mode prints the numbers it measured. A mode that cannot measure says so and
+exits non-zero rather than reporting a pass with no evidence.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+import config
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def _run(script: str, args: list[str] | None = None) -> tuple[int, str]:
+    """Run a sibling verifier and capture its output."""
+    cmd = [sys.executable, os.path.join(ROOT, script)] + (args or [])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        return proc.returncode, (proc.stdout + proc.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return 1, f"{script} timed out after 600s"
+
+
+def mode_structural(report: dict) -> bool:
+    code, out = _run("verify.py")
+    report["structural"] = {"ok": code == 0, "output": out}
+    return code == 0
+
+
+def mode_contract(report: dict) -> bool:
+    code, out = _run("verify_delta.py")
+    report["contract"] = {"ok": code == 0, "output": out}
+    return code == 0
+
+
+def mode_transport(report: dict) -> bool:
+    """V_t must shrink with tau, and reach must be computable both ways."""
+    import fabric
+    import reach
+    import transport
+
+    backend = transport.backend()
+    measured = fabric.measure_peers(backend, peers=3, tau_ns=config.T2_NS)
+
+    taus = [10_000_000, 5_000_000, 2_000_000, 500_000]
+    values = [measured.usable_capacity(t) for t in taus]
+    monotone = all(a >= b for a, b in zip(values, values[1:]))
+    clips = len(set(round(v, 6) for v in values)) > 1
+
+    graph = reach.local_graph(peers=6)
+    reachable = reach.reach(graph, "p0", "p5", adversary="node_removal", k=0)
+    cut = reach.reach(graph, "p0", "p5", adversary="node_removal", k=1)
+
+    thin = reach.Graph()
+    for index in range(4):
+        thin.add_node(f"q{index}")
+    for index in range(3):
+        thin.add_edge(f"q{index}", f"q{index+1}", 0.1)
+    severed = reach.reach(thin, "q0", "q3", adversary="node_removal", k=1, epsilon=0.5)
+
+    ok = monotone and clips and cut["cut"] < reachable["cut"] and severed["reach"] == 0
+    report["transport"] = {
+        "ok": ok,
+        "v_t_by_tau": {str(t): round(v, 4) for t, v in zip(taus, values)},
+        "monotone": monotone,
+        "clips": clips,
+        "cut_baseline": round(reachable["cut"], 3),
+        "cut_under_adversary": round(cut["cut"], 3),
+        "severed_reach": severed["reach"],
+        "backend": backend.__class__.__name__,
+    }
+    backend.close()
+    return ok
+
+
+def mode_identity(report: dict) -> bool:
+    """Spawn in one process, read back in another. Needs BPF."""
+    import npc
+
+    ok_available, reason = npc.available()
+    if not ok_available:
+        report["identity"] = {"ok": False, "skipped": True, "reason": reason}
+        return False
+
+    probe = (
+        "import sys; sys.path.insert(0, %r)\n"
+        "import npc\n"
+        "m = npc.open_or_create()\n"
+        "print('created', m.created)\n"
+        "try:\n"
+        "    r = m.snapshot(4242)\n"
+        "    print('recovered', r['id'], r['born_ns'], r['generation'])\n"
+        "except KeyError:\n"
+        "    print('missing')\n"
+        "m.close()\n" % ROOT
+    )
+    code, out = _run("-", []) if False else (0, "")
+    try:
+        first = subprocess.run(
+            [sys.executable, "-c",
+             "import sys; sys.path.insert(0, %r)\n"
+             "import npc\n"
+             "m = npc.open_or_create()\n"
+             "m.retire(4242)\n"
+             "r = m.spawn(4242, class_id=3, policy_id=1)\n"
+             "print('born', r['born_ns'])\n"
+             "m.close()\n" % ROOT],
+            capture_output=True, text=True, timeout=60,
+        )
+        second = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True, text=True, timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        report["identity"] = {"ok": False, "reason": "identity probe timed out"}
+        return False
+
+    born_line = first.stdout.strip()
+    recovered = "recovered" in second.stdout
+    created_again = "created True" in second.stdout
+    ok = recovered and not created_again
+    report["identity"] = {
+        "ok": ok,
+        "first": born_line,
+        "second": second.stdout.strip(),
+        "reattached_not_created": not created_again,
+    }
+    return ok
+
+
+def mode_behavioral(report: dict, seconds: float = 3.0) -> bool:
+    """Real induction. Needs root. Fails closed on a miss rate above epsilon."""
+    code, out = _run("verify_behavior.py", ["--run", "--seconds", str(seconds), "--json"])
+    parsed: dict = {}
+    try:
+        parsed = json.loads(out)
+    except json.JSONDecodeError:
+        pass
+    sample = parsed.get("sample") or {}
+    report["behavioral"] = {
+        "ok": code == 0,
+        "verdict": parsed.get("verdict", "unknown"),
+        "miss_rate": parsed.get("miss_rate"),
+        "p50_ns": sample.get("p50_ns"),
+        "p95_ns": sample.get("p95_ns"),
+        "p99_ns": sample.get("p99_ns"),
+        "misses": sample.get("misses"),
+        "samples": sample.get("samples"),
+    }
+    return code == 0
+
+
+def mode_nas(report: dict, seconds: float = 2.0) -> bool:
+    """Search the bounded genome against a measured baseline."""
+    import induction
+    import nas
+
+    try:
+        sample = induction.measure(profile="verify-all", seconds=seconds, allow=True)
+    except induction.InductionRefused as exc:
+        report["nas"] = {"ok": False, "skipped": True, "reason": str(exc)}
+        return False
+
+    lineage = nas.search(sample, config.T2_NS)
+    # An empty result is legitimate when the constraint set is unsatisfiable.
+    # What must hold is that the lineage is recorded and reproducible.
+    recorded = bool(lineage.seed == config.NAS_SEED and lineage.evaluated > 0)
+    report["nas"] = {
+        "ok": recorded,
+        "baseline_p99_ns": sample.p99_ns,
+        "tau_2_ns": config.T2_NS,
+        "feasible": bool(lineage.best),
+        "best": lineage.best,
+        "best_fitness": lineage.best_fitness,
+        "evaluated": lineage.evaluated,
+        "seed": lineage.seed,
+        "note": (
+            "no admissible genome" if not lineage.best
+            else "admissible genome found"
+        ),
+    }
+    return recorded
+
+
+MODES = ("structural", "contract", "transport", "identity", "behavioral", "nas", "all")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=MODES)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--seconds", type=float, default=3.0)
+    args = parser.parse_args()
+
+    report: dict = {"mode": args.mode}
+    results: dict[str, bool] = {}
+
+    if args.mode in ("structural", "all"):
+        results["structural"] = mode_structural(report)
+    if args.mode in ("contract", "all"):
+        results["contract"] = mode_contract(report)
+    if args.mode in ("transport", "all"):
+        results["transport"] = mode_transport(report)
+    if args.mode in ("identity", "all"):
+        results["identity"] = mode_identity(report)
+    if args.mode == "behavioral":
+        results["behavioral"] = mode_behavioral(report, args.seconds)
+    elif args.mode == "all":
+        report["behavioral"] = {"ok": None, "skipped": True,
+                                "reason": "needs root; run: verify_all.py behavioral"}
+    if args.mode == "nas":
+        results["nas"] = mode_nas(report, args.seconds)
+    elif args.mode == "all":
+        report["nas"] = {"ok": None, "skipped": True,
+                         "reason": "needs root; run: verify_all.py nas"}
+
+    report["ok"] = all(v for v in results.values() if v is not None)
+
+    if args.json:
+        print(json.dumps(report, indent=2, default=str))
+    else:
+        for name, ok in results.items():
+            print(f"  {'ok  ' if ok else 'FAIL'} {name}")
+        print()
+        for name, payload in report.items():
+            if name in ("mode", "ok") or not isinstance(payload, dict):
+                continue
+            detail = {k: v for k, v in payload.items() if k != "output"}
+            print(f"  {name}: {json.dumps(detail, default=str)}")
+        print()
+        print("verdict:", "PASS" if report["ok"] else "FAIL")
+
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
