@@ -1,106 +1,178 @@
 # omarchy-fit
 
-The five properties, expressed in controls this machine already enforces, plus
-the `/tmp` tmpfs, plus the update where the system designs itself. Nothing here
-patches the Linux kernel, and nothing here is labelled as if it did.
+A workload fit for Omarchy: a userspace daemon that classifies what is running,
+projects class demand onto a scheduling simplex, and writes cgroup controls —
+plus a gated execution plane that adds kernel-resident state, a hard coherence
+deadline, induced stress, a transport fabric, and a bounded evolutionary search.
 
-```
-1. Sparse syscall routing — each syscall activates only 2–3 kernel subsystems
-   instead of the full dispatch path = ~10× reduction in per-syscall overhead
-2. Constrained scheduling polytope — restrict the scheduler's feasible region to
-   a geometric object that provably eliminates starvation and livelock while
-   maximizing throughput = Training-stability analog: the system can't collapse
-   under adversarial workloads
-3. Conditional memory hierarchy — split working set into "hot facts" (in-cache
-   page tables, O(1)) and "cold inference" (page fault resolution, O(log n)) with
-   an inferred access pattern that makes the split optimal = 90%+ reduction in
-   page-fault latency for common workloads
-4. Sparse inter-process tracking — instead of O(n²) interference monitoring
-   across all running processes, track only the k most-coupled neighbors = Scales
-   to 10⁶ processes without quadratic overhead
-5. Speculative preemption — predict the next 3–5 syscalls a process will make and
-   pre-stage resources = Hides latency, improves throughput
+Nothing here patches the Linux kernel. Every mechanism it configures is a stock
+interface, and every claim it makes is either checked by a gate or labelled as
+unmeasured.
 
-An OS that achieves near-optimal resource allocation under any workload in its
-design space, with O(1) or O(log n) per-operation overhead, by finding the right
-structural constraints on its decision space.
+## What it does
 
-The update is: the system becomes its own designer:
+The daemon reads one kernel feed, makes one decision per tick, and writes one
+control per changed value:
 
-1. Design space = discovered workload taxonomy (the system finds new workload
-   classes it wasn't told about)
-2. K(π) decreasing over time
-3. Ceiling = data (the actual distribution of workloads that exist); all in one
-   package; the true version.
-```
+- **Classifies** workloads from measured syscall mixes (`sigs.py`, `taxonomy.py`)
+- **Schedules** by projecting class demand onto the simplex `{w ≥ 0, Σw ≤ 0.95}`
+  and writing it as `cpu.weight` (`polytope.py`)
+- **Splits memory** into hot and cold using `pagemap` and `kpageflags`
+  (`hierarchy.py`)
+- **Tracks coupling** over `sched_switch` edges, bounded at K partners per
+  process (`cgraph.py`)
+- **Pre-stages** the files and mappings a class is about to touch
+  (`sigs.py`, `prestage.py`)
 
-## The tmp config
-
-`/tmp` is tmpfs, so scratch data never reaches the virtual disk:
-
-```
-tmpfs /tmp tmpfs rw,nosuid,nodev,noatime,size=1G,mode=1777 0 0
-```
-
-`apply.sh` appends that line behind a `# omarchy-fit tmpfs` tag if it is absent
-and mounts it immediately if `/tmp` is still on the root filesystem. One OS
-reboot makes fstab the authority.
-
-## How each property is carried
-
-Every line below names the kernel mechanism that does the work. The daemon
-configures those mechanisms; it does not reimplement them.
+## The five properties, and what carries each
 
 | Property | Mechanism in this fit | What the kernel enforces |
 |---|---|---|
-| 1. Sparse syscall routing | `trfeed.py` narrows the tracepoint feed with `set_event_pid`; `sigs.py` attributes each syscall to a 2–3 subsystem path and reports the measured mix per class; `verify.py` proves every mapped call is 2–3 wide | `set_event_pid` — the kernel emits events only for tracked pids, so observation cost is paid over the tracked set instead of the process tree |
-| 2. Constrained scheduling polytope | `polytope.py` projects class demand onto the simplex `{w ≥ 0, Σw ≤ 0.95}` and writes the projection as `cpu.weight` | cgroup v2 `cpu.weight`, consumed by EEVDF at every scheduling decision |
-| 3. Conditional memory hierarchy | `hierarchy.py` probes one page per mapping, reads `/proc/<pid>/pagemap` then `/proc/kpageflags`, and splits resident memory into referenced (hot facts) and idle (cold inference) | `pagemap` + `kpageflags` for the access pattern, `memory.min` on the hot cgroup for the guarantee |
-| 4. Sparse inter-process tracking | `cgraph.py` keeps at most 8 coupled partners per process, evicting the weakest on overflow | `sched_switch` tracepoint supplies the edges; the bound is `K_NEIGHBOURS` |
-| 5. Speculative preemption | `sigs.py` predicts the next 4 syscalls from an order-2 n-gram per class; `prestage.py` warms the files the class opened and `MADV_WILLNEED`s the largest mappings | `madvise(MADV_WILLNEED)` and page-cache warm-up before the call arrives |
+| 1. Sparse syscall routing | `trfeed.py` narrows the tracepoint feed with `set_event_pid`; `sigs.py` attributes each syscall to a 2–3 subsystem path | `set_event_pid` — the kernel emits events only for tracked pids |
+| 2. Constrained scheduling polytope | `polytope.py` projects demand onto the simplex and writes `cpu.weight` | cgroup v2 `cpu.weight`, consumed by EEVDF |
+| 3. Conditional memory hierarchy | `hierarchy.py` probes one page per mapping via `pagemap` + `kpageflags` | `memory.min` on the hot cgroup |
+| 4. Sparse inter-process tracking | `cgraph.py` keeps at most 8 partners per process, evicting the weakest | `sched_switch` tracepoint supplies the edges |
+| 5. Speculative preemption | `sigs.py` predicts the next 4 syscalls from an order-2 n-gram; `prestage.py` warms files and mappings | `madvise(MADV_WILLNEED)` and page-cache warm-up |
 
-`fitd.py` binds them: one kernel feed, one decision per tick, one write per
-changed control. `taxonomy.py` is the designer — the set of classes is read out
-of the observed syscall mixes, `K(π)` only decreases, and the ceiling is the
-sorted list of classes that actually ran.
+`fitd.py` binds them. `taxonomy.py` is the designer: the class set is read out of
+observed mixes, `K(π)` only decreases, and the ceiling is the list of classes
+that actually ran.
 
-## Modules
+## The execution plane
 
-| File | Role |
-|---|---|
-| `config.py` | Every structural constant in one place: simplex budget, K bounds, probe caps |
-| `trfeed.py` | One `trace_pipe` reader, pid-filtered by the kernel |
-| `sigs.py` | Syscall → subsystem table, per-class mix, order-2 predictor |
-| `cgraph.py` | K-bounded coupling graph over `sched_switch` edges |
-| `taxonomy.py` | Discovered classes, `K(π)`, ceiling |
-| `polytope.py` | Simplex projection and weight mapping |
-| `hierarchy.py` | Hot/cold split from `pagemap` + `kpageflags` |
-| `prestage.py` | Dentries and `MADV_WILLNEED` for predicted calls |
-| `fitd.py` | The loop that binds all of the above |
-| `verify.py` | Module self-check; exits non-zero if a property fails |
+New in this release. Each piece is behind a gate, and the gate either has a
+number or says it does not.
 
-`verify.py` is the claim checker. It runs under plain `python3`, touches no
-kernel interface, and asserts the structural properties: every mapped syscall
-is 2–3 subsystems wide, the projection stays inside the simplex and preserves
-ordering, partner count never exceeds K, `K(π)` is monotone non-increasing,
-the ceiling contains no name that was not observed, the memory split conserves
-resident bytes, and the predictor learns a repeating loop.
+| Piece | Module | Gate |
+|---|---|---|
+| Bundle schema, `model.json` as a projection | `bundle.py` | contract |
+| `SCHED_DEADLINE` with honest refusal | `deadline.py` | behavioral |
+| Bounded induction inside a child cgroup | `induction.py` | behavioral |
+| Kernel-resident NPC state in pinned BPF maps | `npc.py`, `bpf/npc.bpf.c` | identity |
+| Scheduler backends with a real `sched_ext` probe | `scheduler.py` | contract |
+| Transport protocol with a local backend | `transport.py`, `fabric.py` | transport |
+| Minimum cut under a stated adversary | `reach.py` | transport |
+| NAS over a bounded 432-point genome | `nas.py` | nas |
+| Control plane cannot read payload | `unawareness.py` | contract |
 
-## Absorb
+### Why the state lives in the kernel
 
-From the OS, as root:
+An NPC keeps the same identity, generation, and memory record across a daemon
+restart. That is only true if the state is not in the daemon's dictionaries, so
+it is a pinned eBPF map at `/sys/fs/bpf/omarchy-fit/npcs`. Retirement is
+explicit; an NPC never leaves the population by being absent from a snapshot.
+
+### Why the deadline is hard
+
+`deadline.py` sets `runtime`/`deadline`/`period` through `sched_setattr`. When the
+kernel refuses it raises with the errno rather than falling back silently, because
+a missed coherence deadline is irreversible loss, not a retry. It needs
+`CAP_SYS_NICE`; unprivileged callers are told exactly that.
+
+### Why the transport is an interface first
+
+`Transport` is a protocol. `LocalBackend` is the only implementation. Asking for
+an unimplemented backend raises rather than handing back a loopback one. A
+distributed hash table or pooled remote memory would be a separate backend behind
+the same protocol, and this release does not claim either.
+
+## Install
+
+On any Omarchy system, as root:
 
 ```sh
 sudo ./apply.sh
 ```
 
-That installs the modules to `/usr/local/lib/omarchy-fit/`, the unit to
-`/etc/systemd/system/omarchy-fit.service`, ensures the tmpfs line, and enables
-the service. Reboot the OS once so `/tmp` is mounted from fstab.
+That installs the modules to `/usr/local/lib/omarchy-fit/`, the daemon unit, the
+induction unit, the verifiers, and the BPF object when it has been built. Reboot
+once so `/tmp` mounts from fstab.
+
+### The daemon needs the compositor environment
+
+`fitd.py` asks `hyprctl activewindow -j` which window is focused. A system unit
+starts with no session environment, so `hyprctl` fails and `foreground_pid()`
+returns `None` on every tick — the loop exits before writing any model while the
+unit reports `active`. `apply.sh` writes the drop-in for you:
+
+```ini
+[Service]
+Environment=HYPRLAND_INSTANCE_SIGNATURE=<current instance>
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=WAYLAND_DISPLAY=wayland-1
+```
+
+`HYPRLAND_INSTANCE_SIGNATURE` changes on every compositor restart, so re-run
+`apply.sh` after one.
+
+### Tracing needs a buffer big enough to hold events
+
+`trfeed.py` reads `/sys/kernel/tracing/trace_pipe`. At a small
+`buffer_size_kb` the kernel records `entries-written: 0/0` and the feed looks
+dead even though tracepoints are firing:
+
+```sh
+sudo sh -c 'echo 4096 > /sys/kernel/tracing/buffer_size_kb'
+```
+
+`model.json` reports `"feed": false` when the feed never started. Check the
+buffer before concluding the kernel cannot trace.
+
+### Building the BPF program
+
+```sh
+./bpf/build.sh          # generates vmlinux.h from BTF, then compiles
+./bpf/build.sh --check  # report whether the toolchain is usable
+```
+
+`vmlinux.h` is generated from the running kernel's BTF rather than committed: it
+is 8 MB and must match the kernel in front of you, not the one a commit author
+had.
+
+## Verifying
+
+```sh
+python3 verify.py                 # structure, no kernel interface
+python3 verify_delta.py           # the contract, and whether it is honest
+python3 verify_all.py structural  # one gate at a time
+python3 verify_all.py transport
+sudo python3 verify_all.py identity
+sudo python3 verify_all.py behavioral
+sudo python3 verify_all.py nas
+```
+
+`verify_all.py all` runs the unprivileged gates and reports the privileged ones
+as skipped. An induction stressor should never start as a side effect of asking
+for a quick check.
+
+## Measured on this machine
+
+Release 0.8.0, Ryzen-class laptop with 5.7 GB RAM, kernel 7.2.15-1-omarchy.
+
+| Gate | Status | Measured |
+|---|---|---|
+| structural | **pass** | `verify.py`, no kernel interface |
+| contract | **pass** | 25 checks over 14 invariants |
+| identity | **pass** | NPC `born_ns` `5825989454736` recovered in a separate process; `created False` |
+| transport | **pass** | `V_t` 8.15 / 7.35 / 5.50 / 3.00 as `tau` shrinks; cut 1.507 → 0.507 under `node_removal`; severed reach 0 |
+| behavioral | **fail** | 5.96% miss rate against a 1% epsilon; p50 0.40 ms, p95 2.41 ms, p99 40.0 ms vs `tau_2` 2 ms |
+| nas | **pass** | no admissible genome at `tau_2 = 2 ms`; 864 evaluated; lineage recorded with seed 0 |
+| throughput-per-watt | **not measured** | no power instrumentation exists in this repo |
+
+Two rows are failures and stay failures:
+
+- **The behavioural gate fails.** This machine cannot hold a 2 ms coherence
+  deadline under a 20% CPU cap. The best any genome in the search space can scale
+  to is ~27 ms. That is the constraint being real, not a bug in the gate, and
+  rounding it up would make every other number here untrustworthy.
+- **Throughput-per-watt is unmeasured.** Nothing here reads a power meter. A
+  number invented for that row is exactly the claim the gate exists to prevent.
 
 ## Reading the model
 
-`/var/lib/omarchy-fit/model.json` holds what was measured and nothing else:
+`/var/lib/omarchy-fit/model.json` is the compatibility projection of
+`bundle.json`. The bundle carries the full state; the projection carries exactly
+the keys older readers expect.
 
 - `classes` — each discovered signature with `count`, `last_seen`, and its cgroup
 - `k_pi` — current admission width, which only falls
@@ -111,40 +183,46 @@ the service. Reboot the OS once so `/tmp` is mounted from fstab.
   running with no syscall visibility and the model says so
 
 A signature is the pair of subsystems a class is dominated by (`fs-mm`,
-`net-sched`, …), so the number of possible classes is bounded and every class
-that exists in the file was observed on this machine.
+`net-sched`, …), so the number of possible classes is bounded and every class in
+the file was observed on this machine.
 
-## What this is, and what it is not
+## What this is not
 
-**This is** a userspace configuration daemon plus a gated execution plane. It
-configures stock Linux mechanisms and, with the gates below, measures what they
-actually do:
+It is not a patched kernel. It does not claim the headline speedups in the five
+properties — those describe an OS whose syscall dispatcher, EEVDF region, and
+fault path are built that way. This is the largest honest subset a stock kernel
+exposes, plus a gate series that says which parts are proven behaviourally and
+which are not.
 
-| Gate | Status | Measured |
-|---|---|---|
-| structural | pass | `verify.py`, no kernel interface |
-| contract | pass | 24 checks over 14 invariants |
-| identity | pass | NPC `born_ns` survived a separate process: `4049217572409` |
-| transport | pass | `V_t` 8.15 / 7.35 / 5.50 / 3.00 as `tau` shrinks; cut 1.507 → 0.507 under `node_removal`; severed reach 0 |
-| behavioral | **fail** | 6.1% miss rate against a 1% epsilon; p99 35.1 ms vs `tau_2` 2 ms |
-| nas | pass | no admissible genome at `tau_2 = 2 ms`; lineage recorded with seed 0 |
-| throughput-per-watt | **not measured** | no power instrumentation exists in this repo |
+It does not implement a distributed hash table, pooled remote memory, or
+`SCHED_DEADLINE` support where the kernel refuses it. `sched_ext` is probed for
+real; on a kernel where it is present but no program is loaded, the portable
+backend is reported as active and `bundle.json` says so.
 
-**It is not** a patched kernel, and it does not claim the measured speedups in the
-five properties. Those numbers describe an OS whose syscall dispatcher, EEVDF
-region, and fault path are built that way. This repo is the largest honest subset
-a stock Linux kernel exposes, plus a gate series that says which parts have been
-proven behaviourally and which have not.
+## Modules
 
-Two of those rows are failures, and they are reported as failures rather than
-rounded up:
-
-- The behavioural gate fails because this machine cannot hold a 2 ms coherence
-  deadline under a 20% CPU cap. That is the constraint being real, not a bug in
-  the gate.
-- Throughput-per-watt is unmeasured because nothing here reads a power meter. A
-  number invented for that row would be the exact kind of claim the gate exists
-  to prevent.
-
-`verify_all.py` prints every one of those numbers. Read `counters` after a day of
-real use to see what the machine actually did.
+| File | Role |
+|---|---|
+| `config.py` | Every structural constant, including the delta bounds |
+| `trfeed.py` | One `trace_pipe` reader, pid-filtered by the kernel |
+| `sigs.py` | Syscall → subsystem table, per-class mix, order-2 predictor |
+| `cgraph.py` | K-bounded coupling graph over `sched_switch` edges |
+| `taxonomy.py` | Discovered classes, `K(π)`, ceiling |
+| `polytope.py` | Simplex projection and weight mapping |
+| `hierarchy.py` | Hot/cold split from `pagemap` + `kpageflags` |
+| `prestage.py` | Dentries and `MADV_WILLNEED` for predicted calls |
+| `fitd.py` | The loop that binds all of the above |
+| `bundle.py` | Full report schema; `model.json` is its projection |
+| `deadline.py` | `SCHED_DEADLINE` with honest refusal |
+| `induction.py` | Bounded stress in a child cgroup |
+| `npc.py` | Pinned BPF map; identities that outlive the daemon |
+| `scheduler.py` | Backends, with a real `sched_ext` probe |
+| `transport.py` | The protocol, and a local backend |
+| `fabric.py` | Aggregate `rho`, `kappa`, `V_t` |
+| `reach.py` | Minimum cut under a stated adversary |
+| `nas.py` | Bounded genome, constrained selection, recorded lineage |
+| `unawareness.py` | Control plane sees metadata, never payload |
+| `verify.py` | Structural self-check |
+| `verify_delta.py` | Contract check, including whether it is honest |
+| `verify_behavior.py` | The behavioural gate; prints numbers |
+| `verify_all.py` | One gate at a time |

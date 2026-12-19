@@ -5,6 +5,8 @@ daemon may only move a workload between the admitted set and the rest; it may
 never invent a class it has not observed.
 """
 
+VERSION = "0.8.0"
+
 CG_ROOT = "/sys/fs/cgroup/omarchy-fit"
 STATE = "/var/lib/omarchy-fit"
 MODEL = STATE + "/model.json"
