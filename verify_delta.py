@@ -114,10 +114,16 @@ def parse_invariants(text: str) -> list[dict]:
 
 
 def resolve(symbol: str) -> tuple[bool, str]:
-    """Does `module.attr` resolve inside this repository?"""
-    if "." not in symbol:
+    """Does a dotted symbol resolve inside this repository?
+
+    Handles both `module.attr` and `module.Class.method`, because an invariant
+    may legitimately name a method. The module is the first segment; everything
+    after it is walked as attributes.
+    """
+    parts = symbol.split(".")
+    if len(parts) < 2:
         return False, "symbol is not module.attr"
-    module_name, attr = symbol.rsplit(".", 1)
+    module_name, attrs = parts[0], parts[1:]
     path = ROOT / (module_name + ".py")
     if not path.is_file():
         return False, f"{path.name} does not exist"
@@ -129,9 +135,13 @@ def resolve(symbol: str) -> tuple[bool, str]:
     finally:
         if str(ROOT) in sys.path:
             sys.path.remove(str(ROOT))
-    if hasattr(module, attr):
-        return True, "resolves"
-    return False, f"{module_name} has no attribute {attr}"
+
+    target = module
+    for attr in attrs:
+        if not hasattr(target, attr):
+            return False, f"{symbol} missing at {attr}"
+        target = getattr(target, attr)
+    return True, "resolves"
 
 
 def main() -> int:
