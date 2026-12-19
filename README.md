@@ -1,8 +1,14 @@
 # omarchy-fit
 
-The five properties, expressed in controls this machine already enforces, plus
-the `/tmp` tmpfs, plus the update where the system designs itself. Nothing here
-patches the Linux kernel, and nothing here is labelled as if it did.
+The five properties, expressed in controls any Omarchy machine already enforces,
+plus the `/tmp` tmpfs, plus the update where the system designs itself. Nothing
+here patches the Linux kernel, and nothing here is labelled as if it did.
+
+It targets Omarchy, not one particular host. The mechanisms it configures —
+tracefs, cgroup v2, `pagemap`/`kpageflags`, `cpu.weight`, `memory.min`,
+`MADV_WILLNEED` — are stock Linux interfaces, so the same install works on a
+laptop, a workstation, or a virtual machine. Nothing in the fit assumes a
+hypervisor or a guest.
 
 ```
 1. Sparse syscall routing — each syscall activates only 2–3 kernel subsystems
@@ -43,8 +49,13 @@ tmpfs /tmp tmpfs rw,nosuid,nodev,noatime,size=1G,mode=1777 0 0
 ```
 
 `apply.sh` appends that line behind a `# omarchy-fit tmpfs` tag if it is absent
-and mounts it immediately if `/tmp` is still on the root filesystem. One guest
-reboot makes fstab the authority.
+and mounts it immediately if `/tmp` is still on the root filesystem. One reboot
+makes fstab the authority.
+
+If `/tmp` is already a tmpfs with at least this much space, the line is
+unnecessary — the installer only adds it when `/tmp` is not tmpfs at all. Do not
+shrink an existing tmpfs to 1G: a smaller `/tmp` is a regression, and a full one
+takes desktop services down with it.
 
 ## How each property is carried
 
@@ -88,7 +99,7 @@ resident bytes, and the predictor learns a repeating loop.
 
 ## Absorb
 
-From the guest, as root:
+On any Omarchy system, as root:
 
 ```sh
 sudo ./apply.sh
@@ -96,7 +107,47 @@ sudo ./apply.sh
 
 That installs the modules to `/usr/local/lib/omarchy-fit/`, the unit to
 `/etc/systemd/system/omarchy-fit.service`, ensures the tmpfs line, and enables
-the service. Reboot the guest once so `/tmp` is mounted from fstab.
+the service. Reboot once so `/tmp` is mounted from fstab.
+
+### The unit needs the compositor environment
+
+`fitd.py` asks `hyprctl activewindow -j` which window is focused. A systemd
+system unit starts with none of the session variables, so `hyprctl` fails with
+`HYPRLAND_INSTANCE_SIGNATURE not set!` and `foreground_pid()` returns `None` on
+every tick — the loop exits before writing any model, and the service looks
+healthy while doing nothing.
+
+Give the unit the session values with a drop-in:
+
+```sh
+sudo mkdir -p /etc/systemd/system/omarchy-fit.service.d
+sudo tee /etc/systemd/system/omarchy-fit.service.d/20-hyprland-env.conf >/dev/null <<EOF
+[Service]
+Environment=HYPRLAND_INSTANCE_SIGNATURE=$(basename "$(find /run/user/1000/hypr -maxdepth 1 -mindepth 1 -type d | head -n1)")
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=WAYLAND_DISPLAY=wayland-1
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart omarchy-fit.service
+```
+
+`HYPRLAND_INSTANCE_SIGNATURE` changes every time Hyprland restarts, so re-run
+the first two commands after a compositor restart, or have the drop-in read the
+current directory at start.
+
+### Tracing needs a buffer big enough to hold events
+
+`trfeed.py` reads `/sys/kernel/tracing/trace_pipe`. If
+`/sys/kernel/tracing/buffer_size_kb` is small, the kernel records
+`entries-written: 0/0` and the feed looks dead even though tracepoints are
+enabled and firing:
+
+```sh
+sudo sh -c 'echo 4096 > /sys/kernel/tracing/buffer_size_kb'
+```
+
+`model.json` reports `"feed": false` when the feed never started. Check the
+buffer before concluding the kernel cannot trace.
 
 ## Reading the model
 
