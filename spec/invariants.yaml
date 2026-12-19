@@ -128,5 +128,5 @@ invariants:
       bundle.json carries the full schema; model.json remains a compatibility
       projection of it and stays readable by existing consumers.
     gate: contract
-    status: pending
+    status: active
     symbol: bundle.Bundle
