@@ -1,0 +1,267 @@
+"""The full-delta bundle schema.
+
+`model.json` has always been the daemon's report. It is a flat document about
+what the fit observed: classes, `K(pi)`, counters. The full delta adds state that
+does not fit that shape — NPC population, induction samples, the transport curve,
+the active scheduler backend, the NAS lineage.
+
+So the report becomes a `Bundle`, written to `bundle.json`, and `model.json`
+becomes a projection of it. Two rules make that safe:
+
+  * `Bundle.to_model()` produces exactly the keys existing consumers read, so
+    anything parsing `model.json` keeps working.
+  * `SCHEMA_VERSION` is in both files. A consumer that cares can refuse a
+    version it does not understand instead of silently misreading it.
+
+Nothing here touches a kernel interface. It is a data shape plus a projection.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+SCHEMA_VERSION = 1
+
+# Keys the pre-bundle `model.json` always carried. `to_model()` guarantees every
+# one of them is present, even when a subsystem has not reported yet, so a reader
+# never has to handle a missing key it used to rely on.
+MODEL_KEYS = (
+    "updated",
+    "ticks",
+    "foreground",
+    "foreground_class",
+    "k_pi",
+    "classes",
+    "ceiling",
+    "counters",
+    "feed",
+)
+
+
+@dataclass
+class NPCState:
+    """Kernel-resident NPC population, as reported by the eBPF map.
+
+    `resident` is what the map holds; `retired` counts explicit retirements. An
+    NPC never disappears by being absent from a snapshot, so the two numbers
+    together account for every identity ever created.
+    """
+
+    resident: int = 0
+    retired: int = 0
+    generation: int = 0
+    pinned: bool = False
+
+
+@dataclass
+class DeadlineState:
+    """Coherence deadline configuration and observed behaviour."""
+
+    t2_ns: int = 0
+    tasks: int = 0
+    misses: int = 0
+    worst_latency_ns: int = 0
+
+
+@dataclass
+class InductionSample:
+    """One bounded perturbation run, in the shape the fitness function reads."""
+
+    profile: str = ""
+    p50_ns: int = 0
+    p95_ns: int = 0
+    p99_ns: int = 0
+    max_ns: int = 0
+    misses: int = 0
+    duration_s: float = 0.0
+
+
+@dataclass
+class FabricState:
+    """The measured transport curve.
+
+    `curve` is a list of `(latency_ns, capacity)` pairs, which is the discrete
+    form of `rho_t(lambda)`. `usable` is `V_t(tau_2)`: capacity clipped at the
+    deadline. Capacity arriving after `tau_2` contributes nothing, and that is
+    enforced by the code that fills this in, not by this container.
+    """
+
+    backend: str = "local"
+    peers: int = 0
+    reachable: bool = False
+    curve: list[tuple[int, float]] = field(default_factory=list)
+    usable: float = 0.0
+
+
+@dataclass
+class NASState:
+    """The recorded lineage of the last search, so a result can be re-derived."""
+
+    seed: int = 0
+    generations: int = 0
+    best_genome: dict[str, Any] = field(default_factory=dict)
+    best_fitness: float = 0.0
+    evaluated: int = 0
+
+
+@dataclass
+class Bundle:
+    """Everything the daemon knows, in one document.
+
+    Fields that a subsystem has not reported stay at their defaults. The bundle
+    is never allowed to invent a number: a subsystem that cannot reach its
+    interface reports absence, and the field stays zero with `active` false.
+    """
+
+    schema_version: int = SCHEMA_VERSION
+    updated: str = ""
+    ticks: int = 0
+    foreground: str | None = None
+    foreground_class: str | None = None
+    k_pi: int = 0
+    classes: dict[str, Any] = field(default_factory=dict)
+    ceiling: list[str] = field(default_factory=list)
+    counters: dict[str, Any] = field(default_factory=dict)
+    feed: bool = False
+
+    scheduler_backend: str = "portable"
+    npc: NPCState = field(default_factory=NPCState)
+    deadline: DeadlineState = field(default_factory=DeadlineState)
+    induction: InductionSample = field(default_factory=InductionSample)
+    fabric: FabricState = field(default_factory=FabricState)
+    nas: NASState = field(default_factory=NASState)
+
+    # ---- validation ------------------------------------------------------
+
+    def validate(self) -> list[str]:
+        """Return the schema violations, empty when the bundle is well formed.
+
+        Deliberately strict about types and loose about values: a zero is a
+        legitimate "not reported yet", but a string where a count belongs means
+        something built this bundle wrong.
+        """
+        problems: list[str] = []
+
+        if self.schema_version != SCHEMA_VERSION:
+            problems.append(
+                f"schema_version is {self.schema_version}, expected {SCHEMA_VERSION}"
+            )
+        if not isinstance(self.ticks, int) or self.ticks < 0:
+            problems.append("ticks must be a non-negative int")
+        if not isinstance(self.classes, dict):
+            problems.append("classes must be a mapping")
+        if not isinstance(self.ceiling, list):
+            problems.append("ceiling must be a list")
+        if not all(isinstance(name, str) for name in self.ceiling):
+            problems.append("ceiling entries must be strings")
+        if not isinstance(self.counters, dict):
+            problems.append("counters must be a mapping")
+        if not isinstance(self.feed, bool):
+            problems.append("feed must be a bool")
+        if self.scheduler_backend not in ("portable", "sched_ext"):
+            problems.append(
+                f"scheduler_backend {self.scheduler_backend!r} is not portable/sched_ext"
+            )
+
+        # A bundle may not claim an NPC population larger than the map allows.
+        try:
+            import config
+
+            if self.npc.resident > config.NPC_MAP_MAX:
+                problems.append(
+                    f"npc.resident {self.npc.resident} exceeds NPC_MAP_MAX "
+                    f"{config.NPC_MAP_MAX}"
+                )
+        except ImportError:
+            pass
+
+        # Deadline misses can never exceed the task count.
+        if self.deadline.misses > self.deadline.tasks and self.deadline.tasks:
+            problems.append("deadline.misses exceeds deadline.tasks")
+
+        # The fabric curve must be monotone in latency, or V_t(tau) is meaningless.
+        latencies = [pair[0] for pair in self.fabric.curve]
+        if latencies != sorted(latencies):
+            problems.append("fabric.curve latencies are not sorted")
+
+        return problems
+
+    # ---- projection ------------------------------------------------------
+
+    def to_model(self) -> dict[str, Any]:
+        """Project to the exact shape `model.json` has always had.
+
+        Every key in `MODEL_KEYS` is present. Extra keys are not added: the
+        point of a projection is that old readers see nothing new to trip over.
+        """
+        return {
+            "updated": self.updated,
+            "ticks": self.ticks,
+            "foreground": self.foreground,
+            "foreground_class": self.foreground_class,
+            "k_pi": self.k_pi,
+            "classes": self.classes,
+            "ceiling": self.ceiling,
+            "counters": self.counters,
+            "feed": self.feed,
+        }
+
+    def to_json(self) -> str:
+        """Serialize the full bundle, schema version included."""
+        return json.dumps(asdict(self), indent=2, sort_keys=True) + "\n"
+
+    @classmethod
+    def from_json(cls, text: str) -> "Bundle":
+        """Read a bundle back, rejecting a schema version we do not know."""
+        raw = json.loads(text)
+        version = raw.get("schema_version")
+        if version != SCHEMA_VERSION:
+            raise ValueError(
+                f"bundle schema_version is {version}, this code reads {SCHEMA_VERSION}"
+            )
+        bundle = cls()
+        for key, value in raw.items():
+            if key in ("npc", "deadline", "induction", "fabric", "nas"):
+                continue
+            if hasattr(bundle, key):
+                setattr(bundle, key, value)
+        if "npc" in raw:
+            bundle.npc = NPCState(**raw["npc"])
+        if "deadline" in raw:
+            bundle.deadline = DeadlineState(**raw["deadline"])
+        if "induction" in raw:
+            bundle.induction = InductionSample(**raw["induction"])
+        if "fabric" in raw:
+            fabric = dict(raw["fabric"])
+            fabric["curve"] = [tuple(pair) for pair in fabric.get("curve", [])]
+            bundle.fabric = FabricState(**fabric)
+        if "nas" in raw:
+            bundle.nas = NASState(**raw["nas"])
+        return bundle
+
+
+def write(bundle: Bundle, bundle_path: str, model_path: str) -> None:
+    """Write `bundle.json` and its `model.json` projection.
+
+    Both go through a temp file and `os.replace`, so a reader never sees a
+    half-written document. The projection is written second: if the process dies
+    between the two, `bundle.json` is the newer file and the projection is one
+    tick stale, which is the safe direction.
+    """
+    problems = bundle.validate()
+    if problems:
+        raise ValueError("bundle is invalid: " + "; ".join(problems))
+
+    payload = bundle.to_json()
+    model = json.dumps(bundle.to_model(), indent=2, sort_keys=True) + "\n"
+
+    for path, text in ((bundle_path, payload), (model_path, model)):
+        directory = os.path.dirname(path) or "."
+        os.makedirs(directory, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)

@@ -23,6 +23,7 @@ import os
 import subprocess
 import time
 
+import bundle
 import cgraph
 import config
 import hierarchy
@@ -368,12 +369,24 @@ class Fit:
             "feed": self.feed_ok,
         }
         try:
-            tmp = config.MODEL + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(model, fh, indent=2, sort_keys=True)
-                fh.write("\n")
-            os.replace(tmp, config.MODEL)
-        except OSError:
+            # The bundle is the full report; model.json is its projection, so
+            # existing readers keep seeing exactly the keys they always did.
+            bundle.write(
+                bundle.Bundle(
+                    updated=model["updated"],
+                    ticks=model["ticks"],
+                    foreground=model["foreground"],
+                    foreground_class=model["foreground_class"],
+                    k_pi=model["k_pi"],
+                    classes=model["classes"],
+                    ceiling=model["ceiling"],
+                    counters=model["counters"],
+                    feed=model["feed"],
+                ),
+                config.BUNDLE,
+                config.MODEL,
+            )
+        except (OSError, ValueError):
             pass
 
     def run(self):
