@@ -114,13 +114,37 @@ A signature is the pair of subsystems a class is dominated by (`fs-mm`,
 `net-sched`, …), so the number of possible classes is bounded and every class
 that exists in the file was observed on this machine.
 
-## What this is not
+## What this is, and what it is not
 
-It is not a patched kernel and it does not claim the measured speedups in the
+**This is** a userspace configuration daemon plus a gated execution plane. It
+configures stock Linux mechanisms and, with the gates below, measures what they
+actually do:
+
+| Gate | Status | Measured |
+|---|---|---|
+| structural | pass | `verify.py`, no kernel interface |
+| contract | pass | 24 checks over 14 invariants |
+| identity | pass | NPC `born_ns` survived a separate process: `4049217572409` |
+| transport | pass | `V_t` 8.15 / 7.35 / 5.50 / 3.00 as `tau` shrinks; cut 1.507 → 0.507 under `node_removal`; severed reach 0 |
+| behavioral | **fail** | 6.1% miss rate against a 1% epsilon; p99 35.1 ms vs `tau_2` 2 ms |
+| nas | pass | no admissible genome at `tau_2 = 2 ms`; lineage recorded with seed 0 |
+| throughput-per-watt | **not measured** | no power instrumentation exists in this repo |
+
+**It is not** a patched kernel, and it does not claim the measured speedups in the
 five properties. Those numbers describe an OS whose syscall dispatcher, EEVDF
-region, and fault path are built that way. This repo is the largest honest
-subset that a stock Linux kernel exposes to a userspace daemon: the property in
-each row above is carried by the mechanism named in the last column, and
-`verify.py` checks the structure — not a benchmark.
+region, and fault path are built that way. This repo is the largest honest subset
+a stock Linux kernel exposes, plus a gate series that says which parts have been
+proven behaviourally and which have not.
 
-Read `counters` after a day of real use to see what the machine actually did.
+Two of those rows are failures, and they are reported as failures rather than
+rounded up:
+
+- The behavioural gate fails because this machine cannot hold a 2 ms coherence
+  deadline under a 20% CPU cap. That is the constraint being real, not a bug in
+  the gate.
+- Throughput-per-watt is unmeasured because nothing here reads a power meter. A
+  number invented for that row would be the exact kind of claim the gate exists
+  to prevent.
+
+`verify_all.py` prints every one of those numbers. Read `counters` after a day of
+real use to see what the machine actually did.
