@@ -149,3 +149,12 @@ invariants:
     gate: transport
     status: active
     symbol: dht_backend.DHTBackend
+
+  - id: I17-power-is-measured-or-refused
+    statement: >
+      Throughput-per-watt is either a measured number from a RAPL energy delta or
+      an explicit refusal with a reason. A counter wrap is handled; a zero delta
+      is refused rather than divided by. No fabricated figure is ever reported.
+    gate: contract
+    status: active
+    symbol: power.measure

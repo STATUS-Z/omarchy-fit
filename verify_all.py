@@ -280,8 +280,40 @@ def mode_dht(report: dict) -> bool:
         backend.close()
 
 
+
+
+def mode_power(report: dict) -> bool:
+    """Throughput-per-watt, or an explicit refusal.
+
+    This gate returns True when the measurement is honest, which includes the
+    case where it refuses. A refusal with a stated reason is a completed gate; a
+    fabricated number would not be.
+    """
+    import power
+
+    ok_available, reason = power.available()
+    if not ok_available:
+        # Not a pass and not a failure: an honest, recorded refusal.
+        report["power"] = {
+            "ok": True,
+            "measured": False,
+            "status": "unmeasured",
+            "reason": reason,
+        }
+        return True
+
+    result = power.measure(lambda: sum(range(200000)), units=1.0)
+    report["power"] = {
+        "ok": result.measured,
+        "measured": result.measured,
+        "status": "measured" if result.measured else "unmeasured",
+        **result.as_dict(),
+    }
+    return result.measured
+
+
 MODES = ("structural", "contract", "transport", "identity", "behavioral",
-         "nas", "policy", "dht", "all")
+         "nas", "policy", "dht", "power", "all")
 
 
 def main() -> int:
@@ -311,6 +343,8 @@ def main() -> int:
         results["policy"] = mode_policy(report)
     if args.mode in ("dht", "all"):
         results["dht"] = mode_dht(report)
+    if args.mode in ("power", "all"):
+        results["power"] = mode_power(report)
     if args.mode == "nas":
         results["nas"] = mode_nas(report, args.seconds)
     elif args.mode == "all":
