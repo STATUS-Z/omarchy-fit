@@ -39,7 +39,7 @@ invariants:
       lost work irreversibly. The scheduler reports a miss count rather than
       retrying.
     gate: behavioral
-    status: pending
+    status: active
     symbol: deadline.set_deadline
 
   - id: I4-induction-is-bounded
@@ -48,14 +48,14 @@ invariants:
       cpu.max and memory.max, a watchdog, and a hard duration cap. It never
       writes limits to the root cgroup.
     gate: behavioral
-    status: pending
+    status: active
     symbol: induction.measure
 
   - id: I5-induction-has-dry-run
     statement: >
       The induction harness can report its plan without perturbing the host.
     gate: contract
-    status: pending
+    status: active
     symbol: induction.plan
 
   - id: I6-capacity-is-deadline-clipped
