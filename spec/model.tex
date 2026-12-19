@@ -4,15 +4,21 @@ G_t &= (V_t,\; E_t,\; A_t,\; T_t), \\
 n_i &= (\mathrm{id}_i,\; \mu_i,\; \pi_i,\; \omega_i,\; \tau_i), \\
 \mathcal{N}_t &= \{ n_i \}, \\
 \mathcal{T}_t &= (\mathcal{F}_t,\; \rho_t,\; \Lambda_t,\; \mathrm{reach}_t), \\
-\mathcal{V}_t(\tau) &= \int_{0}^{\tau} \frac{\rho_t(\lambda)}{1 + \kappa_t(\lambda)} \, d\lambda, \\
+\mathcal{V}_t(\tau) &= \int_{0}^{\tau} \frac{\rho_t(\lambda)}{1+\kappa_t(\lambda)}\,d\lambda, \\
 D_t &= \mathcal{V}_t(\tau_2) - \mathcal{V}_t^{\mathrm{local}}, \\
 N_{\max} &= \exp\!\left(\frac{\tau_2}{\Lambda_0}\right), \\
-F(a) &= (1 - E_{\mathrm{log}}(a)) + \lambda \left[1 - \frac{L(a)}{\tau_2}\right]_{+}, \\
-a^{*} &= \arg\max_{a \in \mathcal{A}} F(a), \\
-&\quad \text{s.t.}\quad \mathrm{size}(a) \le H,\; \mathrm{acc}(a) \ge \mathrm{acc}_0,\; L(a) \le \tau_2, \\
-t^{*} &= \arg\max_{t \in \mathcal{T}_{\mathrm{arch}}} \mathcal{V}_t(\tau_2), \\
+F(a) &= \bigl(1-E_{\mathrm{log}}(a)\bigr)
+        + \lambda\left[1-\frac{L(a)}{\tau_2}\right]_{+}, \\
+a^{*} &= \arg\max_{a\in\mathcal{A}} F(a), \\
+&\quad \text{s.t.}\quad
+\mathrm{size}(a)\le H,\;\;
+\mathrm{acc}(a)\ge \mathrm{acc}_0,\;\;
+L(a)\le \tau_2, \\
+t^{*} &= \arg\max_{t\in\mathcal{T}_{\mathrm{arch}}} \mathcal{V}_t(\tau_2), \\
 &\quad \text{s.t.}\quad \mathrm{reach}_t = 1, \\
-\mathrm{reach}_t &= \mathbf{1}\!\left[\lambda_{\min}(\mathcal{T}_t) \ge \epsilon \rho(\mathcal{T}_t)\right], \\
-\forall n \in \mathcal{N}_t &: \quad n \in \mathcal{N}_{t-1} \;\lor\; \mathrm{spawn}(n), \\
+\mathrm{reach}_t &= \mathbf{1}\!\left[\lambda_{\min}(\mathcal{T}_t)
+                    \ge \epsilon\,\rho(\mathcal{T}_t)\right], \\
+\forall n\in\mathcal{N}_t &: \quad
+n\in\mathcal{N}_{t-1}\;\lor\;\mathrm{spawn}(n), \\
 \mathrm{Obs}(C_t) &\cap \mathrm{Payload}(\mathcal{T}_t) = \emptyset.
 \end{aligned}

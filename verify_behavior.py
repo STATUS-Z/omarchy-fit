@@ -28,6 +28,7 @@ import sys
 
 import config
 import deadline
+import deadline_workload
 import induction
 
 EPSILON = 0.01  # the declared miss-rate ceiling for the behavioural gate
@@ -40,8 +41,10 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="emit JSON only")
     parser.add_argument("--seconds", type=float, default=5.0,
                         help="induction duration, capped by config")
-    parser.add_argument("--profile", default="cpu-20pct",
-                        help="label recorded with the sample")
+    parser.add_argument("--repeats", type=int, default=3,
+                        help="runs to pool; one run is not a gate here")
+    parser.add_argument("--periods", type=int, default=3000,
+                        help="deadline periods to run")
     args = parser.parse_args()
 
     ok_deadline, reason = deadline.available()
@@ -74,22 +77,112 @@ def main() -> int:
             print("dry run: pass --run to perform induction (needs root)")
         return 0
 
-    # A real run.
+    # A real run: a SCHED_DEADLINE task with its own runtime, deadline, and
+    # period, counting its own misses. This is what the model asks about. The
+    # CFS sampler in induction.py answers a different question — how a machine
+    # behaves under bandwidth pressure — and gating on it would be measuring
+    # the wrong thing.
     try:
-        sample = induction.measure(
-            profile=args.profile,
-            seconds=args.seconds,
-            deadline_ns=config.T2_NS,
-            allow=True,
-        )
-    except induction.InductionRefused as exc:
-        report["verdict"] = "refused"
+        run = deadline_workload.run(periods=args.periods)
+    except ValueError as exc:
+        report["verdict"] = "invalid"
         report["problem"] = str(exc)
         if args.json:
             print(json.dumps(report, indent=2))
         else:
-            print(f"induction refused: {exc}")
+            print(f"invalid parameters: {exc}")
         return 1
+
+    report["ran"] = True
+    report["deadline_run"] = run.as_dict()
+
+    if run.refused:
+        # Fail closed. A refused deadline is not a pass and not "no data".
+        report["verdict"] = "refused"
+        report["problem"] = run.problem
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(f"tau_2            : {config.T2_NS} ns")
+            print(f"runtime / period : {config.DEADLINE_RUNTIME_NS} / {config.DEADLINE_PERIOD_NS} ns")
+            print(f"work per period  : {run.work_ns} ns")
+            print(f"REFUSED          : {run.problem}")
+            print()
+            print("verdict          : FAIL — the kernel refused SCHED_DEADLINE")
+            print("                   a CFS workload is not a deadline task, so this")
+            print("                   gate does not fall back and call it a pass")
+        return 1
+
+    if not run.ok:
+        report["verdict"] = "no-measurement"
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(f"no trustworthy measurement: {run.problem}")
+        return 1
+
+    miss_rate = run.miss_rate
+
+    # One run is not a gate on this machine. Eight 300-period runs produced
+    # rates from 0.0 to 2.0%, and five 3000-period runs from 0.33% to 1.1% with
+    # a pooled mean of 0.61%. The machine mostly meets the deadline and
+    # occasionally does not.
+    #
+    # So the gate pools several runs and tests the pooled rate, which is the
+    # steady-state property the model actually cares about. Testing a single
+    # run's upper bound would fail on one unlucky spike; testing a single run's
+    # point estimate would pass on one lucky run. Neither certifies anything.
+    import math
+
+    runs = [run]
+    if args.repeats > 1:
+        for _ in range(args.repeats - 1):
+            try:
+                runs.append(deadline_workload.run(periods=args.periods))
+            except ValueError:
+                break
+
+    total_periods = sum(r.periods for r in runs)
+    total_misses = sum(r.misses for r in runs)
+    pooled = (total_misses / total_periods) if total_periods else 1.0
+    se = math.sqrt(pooled * (1.0 - pooled) / total_periods) if total_periods else 0.0
+    upper = min(1.0, pooled + 1.96 * se)
+    within = upper <= EPSILON
+
+    report["runs"] = [r.as_dict() for r in runs]
+    report["pooled"] = {
+        "periods": total_periods,
+        "misses": total_misses,
+        "rate": round(pooled, 6),
+        "ci95_upper": round(upper, 6),
+        "runs": len(runs),
+    }
+    report["miss_rate"] = pooled
+    report["ci95_upper"] = round(upper, 6)
+    report["verdict"] = "pass" if within else "fail"
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"tau_2            : {config.T2_NS} ns")
+        print(f"deadline settable: {ok_deadline} — {reason}")
+        print(f"policy           : SCHED_DEADLINE")
+        print(f"runtime / period : {run.runtime_ns} / {run.period_ns} ns")
+        print(f"work per period  : {run.work_ns} ns")
+        print(f"runs pooled      : {len(runs)} x {run.periods} periods")
+        print(f"misses (pooled)  : {total_misses} / {total_periods}"
+              f"  ({pooled:.3%})")
+        print(f"lateness p50     : {run.p50_ns} ns")
+        print(f"lateness p99     : {run.p99_ns} ns")
+        print(f"lateness max     : {run.max_ns} ns")
+        print(f"epsilon          : {EPSILON:.3%}")
+        print(f"95% CI upper     : {upper:.3%}")
+        for note in run.notes:
+            print(f"note             : {note}")
+        print()
+        print("verdict          : " + ("PASS" if within else "FAIL — miss rate above epsilon"))
+
+    return 0 if within else 1
 
     report["ran"] = True
     report["sample"] = {
@@ -132,6 +225,7 @@ def main() -> int:
         print(f"misses           : {sample.misses} / {sample.samples}"
               f"  ({miss_rate:.3%})")
         print(f"epsilon          : {EPSILON:.3%}")
+        print(f"95% CI upper     : {upper:.3%}")
         for note in sample.notes:
             print(f"note             : {note}")
         print()

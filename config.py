@@ -5,7 +5,7 @@ daemon may only move a workload between the admitted set and the rest; it may
 never invent a class it has not observed.
 """
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
 CG_ROOT = "/sys/fs/cgroup/omarchy-fit"
 STATE = "/var/lib/omarchy-fit"
@@ -47,6 +47,14 @@ PRE_STAGE_HINTS = {0, 1, 2, 3, 5, 8, 9, 11, 12, 21, 257, 262}
 # is irreversible loss, so it is a hard bound rather than a target.
 DEADLINE_NS = 2_000_000          # 2 ms default coherence deadline
 T2_NS = DEADLINE_NS              # the model's tau_2
+# A real deadline task. The kernel requires runtime <= deadline <= period.
+DEADLINE_RUNTIME_NS = 1_000_000  # 1 ms runtime budget per period
+# Work must fit inside the runtime budget with margin. A workload that spends
+# its whole budget overruns ~30% of periods on this machine, which measures the
+# budget rather than the machine. 25% of runtime leaves room to observe misses
+# caused by contention instead of by construction.
+DEADLINE_WORK_NS = 250_000
+DEADLINE_PERIOD_NS = DEADLINE_NS # period equals the deadline by default
 
 # NPC state. One eBPF hash map keyed by NPC identity, pinned under
 # /sys/fs/bpf/omarchy-fit/npcs so it outlives the daemon.

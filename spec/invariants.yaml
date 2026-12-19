@@ -130,3 +130,31 @@ invariants:
     gate: contract
     status: active
     symbol: bundle.Bundle
+
+  - id: I15-policy-steers-scheduling
+    statement: >
+      An NPC's policy_id is used, not merely recorded. Two NPCs with different
+      policies must produce different effective cpu.weight values, and the
+      backend that applied them must be recorded.
+    gate: contract
+    status: active
+    symbol: policy.apply_policy
+
+  - id: I16-dht-backend-is-real
+    statement: >
+      A non-local transport backend exists behind the same protocol: real UDP
+      peers, XOR-distance routing, store/get over the wire, and a minimum cut
+      computed over a graph of measured reachability. It is a DHT, not Hyphanet,
+      and not a public network.
+    gate: transport
+    status: active
+    symbol: dht_backend.DHTBackend
+
+  - id: I17-power-is-measured-or-refused
+    statement: >
+      Throughput-per-watt is either a measured number from a RAPL energy delta or
+      an explicit refusal with a reason. A counter wrap is handled; a zero delta
+      is refused rather than divided by. No fabricated figure is ever reported.
+    gate: contract
+    status: active
+    symbol: power.measure
