@@ -139,3 +139,13 @@ invariants:
     gate: contract
     status: active
     symbol: policy.apply_policy
+
+  - id: I16-dht-backend-is-real
+    statement: >
+      A non-local transport backend exists behind the same protocol: real UDP
+      peers, XOR-distance routing, store/get over the wire, and a minimum cut
+      computed over a graph of measured reachability. It is a DHT, not Hyphanet,
+      and not a public network.
+    gate: transport
+    status: active
+    symbol: dht_backend.DHTBackend

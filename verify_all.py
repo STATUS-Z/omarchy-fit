@@ -227,8 +227,61 @@ def mode_policy(report: dict) -> bool:
     return ok
 
 
+
+
+def mode_dht(report: dict) -> bool:
+    """A real DHT backend: measured RTTs, XOR distance, a cut over a real graph."""
+    import dht_backend
+    import reach
+
+    ok_available, reason = dht_backend.available(peers=3)
+    if not ok_available:
+        report["dht"] = {"ok": False, "skipped": True, "reason": reason}
+        return False
+
+    backend = dht_backend.DHTBackend(peers=5)
+    try:
+        peers = backend.discover()
+        curve = backend.measure(peers[0], config.T2_NS)
+        measured_rtts = [p.latency_ns for p in curve.points]
+
+        stored = backend.store(987654, "dht-probe")
+        retrieved = backend.get(987654)
+
+        nodes = backend.find_node(dht_backend.node_id(peers[2]))
+        xor_ok = bool(nodes) and nodes[0]["endpoint"] == peers[2]
+
+        graph = backend.peer_graph()
+        cut_open = reach.reach(graph, peers[0], peers[-1], adversary="node_removal", k=0)
+        cut_hit = reach.reach(graph, peers[0], peers[-1], adversary="node_removal", k=1)
+
+        ok = (
+            bool(measured_rtts)
+            and stored
+            and retrieved == "dht-probe"
+            and xor_ok
+            and len(graph.edges()) > 0
+            and cut_hit["cut"] <= cut_open["cut"]
+        )
+        report["dht"] = {
+            "ok": ok,
+            "peers": len(peers),
+            "measured_rtt_ns": measured_rtts[:5],
+            "store_get": stored and retrieved == "dht-probe",
+            "xor_nearest_correct": xor_ok,
+            "graph_edges": len(graph.edges()),
+            "cut_open": round(cut_open["cut"], 3),
+            "cut_under_removal": round(cut_hit["cut"], 3),
+            "backend": "DHTBackend/udp-loopback",
+            "scope": "a DHT behind the same protocol; not Hyphanet, not a public network",
+        }
+        return ok
+    finally:
+        backend.close()
+
+
 MODES = ("structural", "contract", "transport", "identity", "behavioral",
-         "nas", "policy", "all")
+         "nas", "policy", "dht", "all")
 
 
 def main() -> int:
@@ -256,6 +309,8 @@ def main() -> int:
                                 "reason": "needs root; run: verify_all.py behavioral"}
     if args.mode in ("policy", "all"):
         results["policy"] = mode_policy(report)
+    if args.mode in ("dht", "all"):
+        results["dht"] = mode_dht(report)
     if args.mode == "nas":
         results["nas"] = mode_nas(report, args.seconds)
     elif args.mode == "all":
