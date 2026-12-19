@@ -88,7 +88,7 @@ invariants:
       prefetch depth, decoder pruning, and NPC policy. Selection culls on
       latency, size, and accuracy.
     gate: nas
-    status: pending
+    status: active
     symbol: nas.evaluate
 
   - id: I10-selection-is-reproducible
@@ -96,7 +96,7 @@ invariants:
       A NAS run records its seed and lineage so the reported result can be
       re-derived on the same machine profile.
     gate: nas
-    status: pending
+    status: active
     symbol: nas.record_lineage
 
   - id: I11-control-plane-is-unaware
@@ -104,7 +104,7 @@ invariants:
       The control plane may read deadline and transport metadata but never the
       payload of the coherence layer.
     gate: contract
-    status: pending
+    status: active
     symbol: unawareness.assert_disjoint
 
   - id: I12-scheduler-fallback-is-honest
