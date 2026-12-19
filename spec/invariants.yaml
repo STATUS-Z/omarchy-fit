@@ -63,15 +63,15 @@ invariants:
       V_t(tau) counts only capacity usable before tau. Capacity arriving after
       tau_2 contributes zero.
     gate: transport
-    status: pending
-    symbol: fabric.usable_capacity
+    status: active
+    symbol: fabric.Fabric.usable_capacity
 
   - id: I7-reach-is-computed
     statement: >
       reach_t is derived from a minimum cut over an actual transport graph
       under a stated adversary, never asserted as a constant.
     gate: transport
-    status: pending
+    status: active
     symbol: reach.min_cut
 
   - id: I8-transport-is-an-interface
@@ -79,7 +79,7 @@ invariants:
       The transport layer is a protocol with a local backend. No claim of a
       remote DHT or pooled remote memory is made by this repository.
     gate: contract
-    status: pending
+    status: active
     symbol: transport.Transport
 
   - id: I9-genome-is-bounded
@@ -112,7 +112,7 @@ invariants:
       When sched_ext is unavailable the scheduler uses the cgroup/deadline
       fallback and records which backend is active in bundle.json.
     gate: contract
-    status: pending
+    status: active
     symbol: scheduler.active_backend
 
   - id: I13-structure-is-not-a-benchmark
