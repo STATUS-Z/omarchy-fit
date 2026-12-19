@@ -205,7 +205,30 @@ def mode_nas(report: dict, seconds: float = 2.0) -> bool:
     return recorded
 
 
-MODES = ("structural", "contract", "transport", "identity", "behavioral", "nas", "all")
+
+
+def mode_policy(report: dict) -> bool:
+    """Two NPCs with different policies must get different weights."""
+    import policy
+
+    weights = {pid: policy.effective_weight(10000, pid) for pid in policy.POLICIES}
+    distinct = len(set(weights.values())) == len(weights)
+    probe = policy.probe()
+    ok = distinct and probe["fallback_applies_policy"] or probe["steering"]
+    report["policy"] = {
+        "ok": ok,
+        "weights": weights,
+        "distinct": distinct,
+        "backend": probe["backend"],
+        "sched_ext_available": probe["sched_ext_available"],
+        "reason": probe["reason"],
+        "note": probe["note"],
+    }
+    return ok
+
+
+MODES = ("structural", "contract", "transport", "identity", "behavioral",
+         "nas", "policy", "all")
 
 
 def main() -> int:
@@ -231,6 +254,8 @@ def main() -> int:
     elif args.mode == "all":
         report["behavioral"] = {"ok": None, "skipped": True,
                                 "reason": "needs root; run: verify_all.py behavioral"}
+    if args.mode in ("policy", "all"):
+        results["policy"] = mode_policy(report)
     if args.mode == "nas":
         results["nas"] = mode_nas(report, args.seconds)
     elif args.mode == "all":
