@@ -332,6 +332,9 @@ class Fit:
 
     def save(self, name, signature, hot_mb, cold_mb, probes):
         density, edges = self.graph.density()
+        # `admitted` is computed in tick(); save() is also reachable on its own,
+        # so read it from the design space rather than relying on tick's local.
+        admitted = self.space.admitted()
         model = {
             "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "ticks": self.ticks,
