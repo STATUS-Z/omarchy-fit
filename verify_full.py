@@ -486,6 +486,68 @@ def check_sched_ext(report: dict) -> bool:
     # bundle says so.
     return True
 
+def check_dht_network(report: dict) -> bool:
+    """Run the DHT on a non-loopback address and report the measured scope.
+
+    A `network` claim requires a peer bound off-loopback and a real round trip
+    over that address. Deciding the scope from configuration would let
+    `bind_host=0.0.0.0` claim a network transport while every peer stayed local.
+    """
+    import socket
+
+    import dht_backend
+
+    probe = dht_backend.probe_network()
+    row: dict = {"ok": True, "probe": probe}
+
+    if not probe.get("network"):
+        row.update(
+            status="unavailable",
+            scope="loopback",
+            reason=probe.get("reason") or "no non-loopback address on this host",
+        )
+        report["dht_network"] = row
+        return True
+
+    host = socket.gethostbyname(socket.gethostname())
+    try:
+        backend = dht_backend.DHTBackend(peers=3, bind_host=host)
+    except OSError as exc:
+        row.update(status="unavailable", scope="loopback",
+                   reason=f"could not bind {host}: {exc}")
+        report["dht_network"] = row
+        return True
+
+    try:
+        scope = dht_backend.scope_of(backend)
+        curve = backend.measure(backend.discover()[0], config.T2_NS)
+        rtts = [p.latency_ns for p in curve.points]
+        graph = backend.peer_graph()
+        row.update(
+            status="measured",
+            scope=scope,
+            bind_host=host,
+            peers=len(backend.discover()),
+            measured_rtt_ns=rtts[:4],
+            usable=round(curve.usable_capacity(config.T2_NS), 4),
+            graph_edges=len(graph.edges()),
+            reason="" if scope == "network" else "peers are still loopback",
+        )
+        # Assign before returning. Building `row` and not storing it is how this
+        # row silently vanished from the report while still "passing".
+        report["dht_network"] = row
+        return scope == "network"
+    except Exception as exc:  # noqa: BLE001 - a harness must report, not crash
+        row.update(
+            status="error",
+            scope="unknown",
+            reason=f"{type(exc).__name__}: {exc}",
+        )
+        report["dht_network"] = row
+        return False
+    finally:
+        backend.close()
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", action="store_true", help="run bpf/build.sh first")
@@ -507,6 +569,7 @@ def main() -> int:
         ("transport_evo", lambda: check_transport_evo(report)),
         ("resource", lambda: check_resource(report)),
         ("sched_ext", lambda: check_sched_ext(report)),
+        ("dht_network", lambda: check_dht_network(report)),
         ("power", lambda: check_power(report)),
         ("gates", lambda: check_gates(report, args.run)),
     ]
@@ -530,11 +593,16 @@ def main() -> int:
     # keys are the evidence, so they must reach the emitted document — a harness
     # that reports pass/fail and discards the numbers is the exact failure it
     # exists to prevent.
-    report["rows"] = {
-        name: report.pop(name)
-        for name in list(report.keys())
-        if name not in ("version", "rows", "results", "ok")
-    }
+    #
+    # Merged rather than replaced: the exception handler above writes into
+    # report["rows"] before this runs, and a plain assignment here would discard
+    # every recorded exception and leave a failing check with no explanation.
+    collected = dict(report.get("rows") or {})
+    for name in list(report.keys()):
+        if name in ("version", "rows", "results", "ok"):
+            continue
+        collected[name] = report.pop(name)
+    report["rows"] = collected
 
     # A skipped check is neither a pass nor a failure.
     report["ok"] = all(v for v in results.values() if v is not None)
