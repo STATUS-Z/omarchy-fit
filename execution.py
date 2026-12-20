@@ -146,7 +146,8 @@ class ExecutionPlane:
 
     # ---- per tick --------------------------------------------------------
 
-    def tick(self, weights: dict[str, int] | None = None) -> BundleDelta:
+    def tick(self, weights: dict[str, int] | None = None,
+             class_to_cgroup: dict[str, str] | None = None) -> BundleDelta:
         """Do the bounded work and return a delta.
 
         `weights` maps a cgroup name to its base `cpu.weight`, as the polytope
@@ -158,14 +159,19 @@ class ExecutionPlane:
         started = time.monotonic()
         delta = BundleDelta(scheduler_backend=getattr(self, "_scheduler_backend", "portable"))
 
-        self._tick_npc(delta, weights or {})
+        self._tick_npc(delta, weights or {}, class_to_cgroup or {})
         self._tick_fabric(delta)
 
         delta.elapsed_ms = (time.monotonic() - started) * 1000.0
-        delta.reasons = {k: v for k, v in self._reasons.items()}
+        # Update rather than assign: assigning here would discard every
+        # per-tick reason recorded by _tick_npc() and _tick_fabric(), which is
+        # how a failure becomes invisible in bundle.json while the tick
+        # reports success.
+        delta.reasons.update(self._reasons)
         return delta
 
-    def _tick_npc(self, delta: BundleDelta, weights: dict[str, int]) -> None:
+    def _tick_npc(self, delta: BundleDelta, weights: dict[str, int],
+                  class_to_cgroup: dict[str, str]) -> None:
         """Snapshot the population and apply each NPC's policy.
 
         This is the step that makes `pi_i` a scheduling input rather than a
@@ -192,15 +198,27 @@ class ExecutionPlane:
         if not residents or not weights:
             return
 
-        # Policy is applied to the cgroup each NPC's class maps to. Without a
-        # class-to-cgroup mapping the policy cannot be applied, and that is
-        # recorded rather than silently skipped.
+        # Policy is applied to the cgroup each NPC's class maps to.
+        #
+        # `weights` is cgroup-name -> weight, so it cannot answer "which cgroup
+        # does class X live in". The old code inverted it and produced
+        # {weight: cgroup}, so every lookup missed and policy was never applied
+        # by the daemon even though the gate passed. The mapping now comes from
+        # the caller, and each NPC gets its own class's weight rather than a
+        # constant.
+        if not class_to_cgroup:
+            delta.reasons.setdefault(
+                "policy",
+                "no class-to-cgroup mapping supplied; policy not applied",
+            )
+            return
+
         try:
             import policy
 
-            cgroup_of = {str(sig): name for name, sig in weights.items()}
-            result = policy.apply_all(residents, base_weight=config.HOT_WEIGHT,
-                                      cgroup_of=cgroup_of)
+            result = policy.apply_all_weighted(
+                residents, class_to_cgroup, weights
+            )
             if result.get("errors"):
                 delta.reasons["policy"] = "; ".join(result["errors"][:3])
             if result.get("deferred"):

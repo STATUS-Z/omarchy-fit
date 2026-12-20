@@ -266,9 +266,14 @@ class Fit:
 
 
     def tick_plane(self, weights):
-        """Run the plane's bounded work, recording any fault rather than hiding it."""
+        """Run the plane's bounded work, recording any fault rather than hiding it.
+
+        `self.cgroup_of` is class-signature -> cgroup name, which is the mapping
+        the plane needs to apply a policy to the right cgroup. `weights` is
+        cgroup-name -> weight and cannot answer that question.
+        """
         try:
-            self.delta = self.plane.tick(weights)
+            self.delta = self.plane.tick(weights, self.cgroup_of)
         except Exception as exc:  # noqa: BLE001 - a plane fault must not stop scheduling
             self.delta = execution.BundleDelta(
                 reasons={"plane": f"{type(exc).__name__}: {exc}"}

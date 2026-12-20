@@ -148,3 +148,73 @@ def probe() -> dict:
             "sched_ext program is not shipped in this repository"
         ),
     }
+
+
+def apply_all_weighted(npcs: list[dict], class_to_cgroup: dict[str, str],
+                       weights: dict[str, int],
+                       cg_root: str = config.CG_ROOT) -> dict:
+    """Apply every NPC's policy on top of its own class weight.
+
+    `apply_all()` used a single `base_weight` for every NPC, which meant a
+    latency-policy NPC and a throughput-policy NPC in different classes got the
+    same base and the policy only reordered them relative to each other, not
+    relative to their class's actual share. Here each NPC starts from the weight
+    the polytope gave its class.
+
+    `class_to_cgroup` maps a class signature to a cgroup name, which is the
+    mapping `weights` cannot provide: `weights` is cgroup-name -> weight.
+    """
+    # `npc["class_id"]` is a u32 digest, not the signature string, so it is
+    # matched against each cgroup's own digest rather than used as a dict key.
+    digest_to_cgroup = {
+        cgroup_digest(name): name for name in class_to_cgroup.values()
+    }
+
+    applied: dict[int, int] = {}
+    deferred: list[int] = []
+    errors: list[str] = []
+
+    for npc in npcs:
+        npc_id = npc.get("id", -1)
+        policy_id = int(npc.get("policy_id", DEFAULT_POLICY))
+        digest = int(npc.get("class_id", 0))
+        cgroup = digest_to_cgroup.get(digest)
+        if not cgroup:
+            deferred.append(npc_id)
+            continue
+        base = int(weights.get(cgroup, config.HOT_WEIGHT))
+        try:
+            applied[npc_id] = apply_policy(cgroup, base, policy_id, cg_root)
+        except PolicyError as exc:
+            errors.append(str(exc))
+
+    return {
+        "applied": applied,
+        "deferred": deferred,
+        "errors": errors,
+        "backend": "portable",
+        "policies": {pid: label for pid, (label, _) in POLICIES.items()},
+    }
+
+def class_digest(signature: str) -> int:
+    """The u32 a signature hashes to, matching what npc.py stores as class_id.
+
+    `npc.py`'s record holds `class_id` as a u32, but `fitd.py` keys cgroups by
+    the signature string. Those cannot be compared directly, which is why the
+    first version of `apply_all_weighted` deferred every NPC. This digest is the
+    bridge: the same sha1 that builds the cgroup name, truncated to u32.
+    """
+    import hashlib
+
+    digest = hashlib.sha1(signature.encode("utf-8")).hexdigest()[:12]
+    return int(digest, 16) & 0xFFFFFFFF
+
+
+def cgroup_digest(cgroup_name: str) -> int:
+    """The u32 for a cgroup name like `c-<sha1[:12]>`."""
+    if cgroup_name.startswith("c-"):
+        try:
+            return int(cgroup_name[2:], 16) & 0xFFFFFFFF
+        except ValueError:
+            return 0
+    return 0
