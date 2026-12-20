@@ -361,6 +361,88 @@ def update_readme(report: dict, path: str = "README.md") -> tuple[bool, str]:
     open(path, "w", encoding="utf-8").write(pattern.sub(lambda _: block, text, count=1))
     return True, f"rewrote the generated block in {path}"
 
+def check_readme(report: dict, path: str = "README.md") -> tuple[bool, str]:
+    """Is the generated block still what a fresh run would produce?
+
+    Only rows this invocation could actually produce are compared. A privileged
+    row measured with --run cannot be reproduced by an unprivileged check, so it
+    is reported as unverifiable rather than as stale — failing on it would make
+    the check useless in CI, and silently passing it would make the check
+    useless everywhere.
+    """
+    import re
+
+    if not os.path.exists(path):
+        return False, f"{path} not found"
+    text = open(path, encoding="utf-8").read()
+    pattern = re.compile(
+        re.escape(BEGIN_MARKER) + r".*?" + re.escape(END_MARKER), re.DOTALL
+    )
+    match = pattern.search(text)
+    if not match:
+        return False, f"no generated block in {path}"
+
+    existing = match.group(0)
+    expected = BEGIN_MARKER + "\n" + render_measured(report) + END_MARKER
+
+    def rows_of(block: str) -> dict[str, str]:
+        out = {}
+        for line in block.splitlines():
+            if not line.startswith("| ") or line.startswith("|---"):
+                continue
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if len(cells) >= 2 and cells[0] != "Check":
+                out[cells[0]] = line
+        return out
+
+    old_rows, new_rows = rows_of(existing), rows_of(expected)
+    # A row is comparable only when this run produced real evidence for it.
+    # A row is comparable only when this run could produce the same kind of
+    # evidence. Four cases are not comparable and must not be called stale:
+    #
+    #   * rows whose values are volatile by nature (a measured RTT, a fitness
+    #     score) differ between any two runs and say nothing about staleness
+    #   * rows that only a privileged run can measure
+    #   * rows this run skipped
+    #   * rows whose value depends on privilege: `npc.resident` is 1 as root and
+    #     0 without, because BPF map access needs it. Comparing an unprivileged
+    #     run against a privileged README would report drift on every check.
+    #
+    # Comparing them would make the check fail on every invocation, which is the
+    # same as having no check at all.
+    VOLATILE = {"transport_evo"}
+    PRIVILEGED_ONLY = {"gates (privileged)"}
+    PRIVILEGE_DEPENDENT = {"plane", "bundle"}
+    skippable = {"build"}
+
+    stale, missing, unverified = [], [], []
+    for name, line in new_rows.items():
+        if name in skippable and "skipped" in line:
+            continue
+        if name in VOLATILE or name in PRIVILEGED_ONLY:
+            unverified.append(name)
+            continue
+        if name in PRIVILEGE_DEPENDENT and os.geteuid() != 0:
+            # A privileged README cannot be checked unprivileged.
+            unverified.append(name)
+            continue
+        if name not in old_rows:
+            missing.append(name)
+        elif old_rows[name] != line:
+            stale.append(name)
+
+    if stale or missing:
+        parts = []
+        if stale:
+            parts.append("stale: " + ", ".join(stale))
+        if missing:
+            parts.append("absent: " + ", ".join(missing))
+        return False, "; ".join(parts) + f" — rerun with --readme"
+    return True, (
+        f"{len(new_rows) - len(unverified)} comparable rows match"
+        + (f"; {len(unverified)} not comparable here" if unverified else "")
+    )
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", action="store_true", help="run bpf/build.sh first")
@@ -369,6 +451,8 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="emit one JSON document")
     parser.add_argument("--readme", action="store_true",
                         help="rewrite the generated measured block in README.md")
+    parser.add_argument("--check-readme", action="store_true",
+                        help="fail if the generated block is stale; rewrites nothing")
     args = parser.parse_args()
 
     report: dict = {"version": getattr(config, "VERSION", "unknown"), "rows": {}}
@@ -410,6 +494,14 @@ def main() -> int:
 
     # A skipped check is neither a pass nor a failure.
     report["ok"] = all(v for v in results.values() if v is not None)
+
+    if args.check_readme:
+        ok_stale, stale_msg = check_readme(report)
+        report["readme_check"] = {"ok": ok_stale, "message": stale_msg}
+        if not args.json:
+            print(f"  {'ok  ' if ok_stale else 'FAIL'} readme — {stale_msg}")
+        if not ok_stale:
+            report["ok"] = False
 
     if args.readme:
         ok_readme, message = update_readme(report)
