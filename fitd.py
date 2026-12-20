@@ -48,6 +48,7 @@ class Fit:
         self.plane = execution.ExecutionPlane()
         self.plane.start()
         self.delta = None
+        self.last_save_error = None
         self.mixes = {}            # pid -> sigs.Mix
         self.class_of = {}         # pid -> class signature
         self.observed_at = {}      # pid -> mix.total at last observation
@@ -429,6 +430,13 @@ class Fit:
                     induction=self.delta.induction if self.delta else bundle.InductionSample(),
                     fabric=self.delta.fabric if self.delta else bundle.FabricState(),
                     nas=self.delta.nas if self.delta else bundle.NASState(),
+                    resource=self.delta.resource if self.delta else bundle.ResourceState(),
+                    transport_scope=(
+                        self.delta.transport_scope if self.delta else "loopback"
+                    ),
+                    transport_lineage=(
+                        dict(self.delta.transport_lineage) if self.delta else {}
+                    ),
                     plane_reasons=(
                         dict(self.delta.reasons) if self.delta else {"plane": "not started"}
                     ),
@@ -436,8 +444,12 @@ class Fit:
                 config.BUNDLE,
                 config.MODEL,
             )
-        except (OSError, ValueError):
-            pass
+        except Exception as exc:  # noqa: BLE001
+            # Record rather than pass. A narrow `except (OSError, ValueError)`
+            # missed an AttributeError from a malformed bundle, so the write was
+            # skipped with no trace and the harness reported "no bundle" with no
+            # cause. The tick loop keeps running; the reason is kept.
+            self.last_save_error = f"{type(exc).__name__}: {exc}"
 
     def run(self):
         ready = self.setup()

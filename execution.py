@@ -50,6 +50,9 @@ class BundleDelta:
     induction: bundle.InductionSample = field(default_factory=bundle.InductionSample)
     fabric: bundle.FabricState = field(default_factory=bundle.FabricState)
     nas: bundle.NASState = field(default_factory=bundle.NASState)
+    resource: bundle.ResourceState = field(default_factory=bundle.ResourceState)
+    transport_scope: str = "loopback"
+    transport_lineage: dict = field(default_factory=dict)
 
     # Why a producer was skipped, keyed by field name. An empty dict means every
     # producer ran. This is what makes "no silent defaults" checkable.
@@ -102,6 +105,7 @@ class ExecutionPlane:
         self._reasons: dict[str, str] = {}
         self._npc_map = None
         self._transport = None
+        self._provider = None
         self._started = False
 
     # ---- startup ---------------------------------------------------------
@@ -141,6 +145,17 @@ class ExecutionPlane:
             except Exception as exc:  # noqa: BLE001
                 self._reasons["fabric"] = f"{type(exc).__name__}: {exc}"
 
+        # A resource provider is separate from the transport: the transport
+        # carries the curve, the provider offers capacity with its own latency.
+        try:
+            import resource
+
+            self._provider = resource.provider(config.FABRIC_BACKEND
+                                              if config.FABRIC_BACKEND == "local"
+                                              else "local")
+        except Exception as exc:  # noqa: BLE001
+            self._reasons["resource"] = f"{type(exc).__name__}: {exc}"
+
         self._started = True
         return self
 
@@ -161,6 +176,7 @@ class ExecutionPlane:
 
         self._tick_npc(delta, weights or {}, class_to_cgroup or {})
         self._tick_fabric(delta)
+        self._tick_resource(delta)
 
         delta.elapsed_ms = (time.monotonic() - started) * 1000.0
         # Update rather than assign: assigning here would discard every
@@ -256,6 +272,28 @@ class ExecutionPlane:
             )
         except Exception as exc:  # noqa: BLE001
             delta.reasons["fabric"] = f"{type(exc).__name__}: {exc}"
+
+    def _tick_resource(self, delta: BundleDelta) -> None:
+        """Ask the provider what it offers, and record its measured latency."""
+        if self._provider is None:
+            delta.reasons.setdefault("resource", self._reasons.get("resource", "no provider"))
+            return
+        try:
+            vector = self._provider.advertise()
+            delta.resource = bundle.ResourceState(
+                provider=self._provider.__class__.__name__,
+                units=float(vector.units),
+                latency_ns=int(vector.latency_ns),
+                kind=str(vector.kind),
+                scope=str(vector.scope),
+                reachable=bool(vector.units > 0 or vector.latency_ns > 0),
+            )
+            if not delta.resource.reachable:
+                delta.reasons.setdefault(
+                    "resource", "the provider offered no capacity and no latency"
+                )
+        except Exception as exc:  # noqa: BLE001
+            delta.reasons["resource"] = f"{type(exc).__name__}: {exc}"
 
     # ---- lifecycle -------------------------------------------------------
 

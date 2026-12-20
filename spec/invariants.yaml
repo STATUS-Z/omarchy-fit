@@ -221,3 +221,20 @@ invariants:
     gate: contract
     status: active
     symbol: power.all_domains
+
+  - id: I25-vpower-measures-the-draw
+    statement: >
+      The v-power row reports whether toggling the fabric draw moved hardware
+      counters. On a machine without a PMU it is an explicit refusal naming the
+      errno, never a zero dressed as a measurement.
+    gate: behavioral
+    status: active
+    symbol: vpower.measure
+
+  - id: I26-resource-is-resident
+    statement: >
+      A resource provider is queried every tick and its measured units and
+      latency reach bundle.json, with scope labelled from where it actually is.
+    gate: contract
+    status: active
+    symbol: execution.ExecutionPlane._tick_resource

@@ -366,6 +366,17 @@ def render_measured(report: dict) -> str:
             f"roots_checked={len(domains.get('checked') or [])} |"
         )
 
+    vp = rows.get("vpower", {})
+    if vp:
+        pmu = vp.get("pmu") or {}
+        lines.append(
+            f"| vpower | {status('vpower')} | "
+            f"{_cell(vp.get('status'))}, source `{_cell(vp.get('source'))}`, "
+            f"hardware={_cell(vp.get('hardware'))}, "
+            f"delta_ipc={_cell(vp.get('delta_ipc'))}"
+            f"{' — ' + _cell(vp.get('reason')) if vp.get('status') != 'measured' else ''} |"
+        )
+
     gates = rows.get("gates", {})
     privileged = gates.get("privileged")
     if isinstance(privileged, dict):

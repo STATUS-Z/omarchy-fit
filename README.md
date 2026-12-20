@@ -224,21 +224,22 @@ A hand-copied table is only as good as its last paste; this one is as good as it
 last run.
 
 <!-- BEGIN GENERATED: measured -->
-Release 0.11.0, generated from a live run.
+Release 0.12.0, generated from a live run.
 
 | Check | Status | Measured |
 |---|---|---|
 | build | **skipped** | not built in this run |
-| contract | **pass** | contract intact: 35 checks, 24 invariants |
+| contract | **pass** | contract intact: 37 checks, 26 invariants |
 | plane | **pass** | scheduler `portable`, npc available=True |
-| bundle | **pass** | written=True, `scheduler_backend=portable`, `npc.resident=1`, `fabric.peers=3` |
-| transport_evo | **pass** | `t*` over 162 points, best `7-2-16` scoring 18.775 |
+| bundle | **pass** | written=True, `scheduler_backend=portable`, `npc.resident=3`, `fabric.peers=3` |
+| transport_evo | **pass** | `t*` over 162 points, best `7-2-16` scoring 19.025 |
 | resource | **pass** | granted=True, refused_over_capacity=True, refused_late=True |
 | power | **unmeasured** | no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
 | sched_ext | **pass** | refused: loaded=True, active=False — the object loaded but the kernel reports state='disabled'; not claiming sched_ext is active |
-| dht_network | **pass** | measured, scope `network`, bind `192.168.157.129`, rtts [171675, 174360, 183171, 185915] |
-| remote_resource | **pass** | measured, units=6.0, latency=267723ns, granted=True, refused_late=True |
+| dht_network | **pass** | measured, scope `network`, bind `192.168.157.129`, rtts [86698, 87131, 87947, 109228] |
+| remote_resource | **pass** | measured, units=6.0, latency=241141ns, granted=True, refused_late=True |
 | power_baremetal | **pass** | unmeasured: rapl=0, power_supply=0, roots_checked=3 |
+| vpower | **pass** | refused, source `software:cpu-clock`, hardware=False, delta_ipc=— — no hardware PMU: the counters available are software:cpu-clock. delta_ipc needs instructions and cycles, which this machine does not expose; cpu-clock is reported instead |
 | gates (privileged) | **pass** | identity=ok, behavioral=ok, nas=ok |
 
 Overall: **pass**. A row marked unmeasured is an explicit refusal with a reason, not a pass.
@@ -353,6 +354,32 @@ The row reports that rather than a green check, because a scheduler that cannot
 dispatch is not a scheduler. On a kernel that exposes the kfunc, the same code
 path activates it.
 
+**The v-power test is the one autonomous check.** `monitor/` is a Rust binary with
+no external crates that reads `perf_event_open` directly, and `vpower.py` runs the
+same fixed workload twice — once with a remote provider's capacity drawn through
+the fabric, once without — and compares the counters.
+
+On this VMware guest it reports:
+
+```
+status   : refused
+hardware : false
+source   : software:cpu-clock
+delta_ipc: null
+reason   : no hardware PMU; delta_ipc needs instructions and cycles,
+           which this machine does not expose
+```
+
+The hardware counters are genuinely absent: `instructions` returns `ENOENT` and
+`cpu/ref-cycles` opens but counts zero. That second case is why the monitor tracks
+which source produced a number — a naive implementation would report
+`instructions = 0` and call a vPMU stub a measurement. On bare metal with a PMU
+the same code path produces `delta_ipc` and a cache-miss rate.
+
+The PyO3 extension the design called for cannot be built here: crates.io returns
+403 and the local registry has no `pyo3`, so a dependency-free binary is the
+honest alternative rather than an unbuildable manifest.
+
 Nothing here patches the kernel, and the headline speedups in the five properties
 are still not claimed.
 
@@ -385,6 +412,8 @@ are still not claimed.
 | `execution.py` | The plane, resident in the daemon; bounded per tick |
 | `transport_evo.py` | The `t*` search over transport configurations |
 | `resource.py` | A capacity-provider protocol, local only |
+| `vpower.py` | The v-power test: toggling the draw vs hardware counters |
+| `monitor/src/main.rs` | Rust monitor; perf_event_open, no external crates |
 | `unawareness.py` | Control plane sees metadata, never payload |
 | `verify.py` | Structural self-check |
 | `verify_delta.py` | Contract check, including whether it is honest |

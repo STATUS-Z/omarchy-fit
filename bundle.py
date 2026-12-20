@@ -97,6 +97,23 @@ class FabricState:
 
 
 @dataclass
+class ResourceState:
+    """What a resource provider offered, and at what measured latency.
+
+    `scope` is the honest label: `loopback` for the local provider, `network`
+    for a remote one. `latency_ns` is measured from the round trip, never
+    configured.
+    """
+
+    provider: str = "local"
+    units: float = 0.0
+    latency_ns: int = 0
+    kind: str = "local"
+    scope: str = "loopback"
+    reachable: bool = False
+
+
+@dataclass
 class NASState:
     """The recorded lineage of the last search, so a result can be re-derived."""
 
@@ -133,6 +150,9 @@ class Bundle:
     induction: InductionSample = field(default_factory=InductionSample)
     fabric: FabricState = field(default_factory=FabricState)
     nas: NASState = field(default_factory=NASState)
+    resource: ResourceState = field(default_factory=ResourceState)
+    transport_scope: str = "loopback"
+    transport_lineage: dict[str, Any] = field(default_factory=dict)
 
     # Why a producer was skipped, keyed by field name. An empty mapping means
     # every producer ran. This is what makes a silent default detectable: a
@@ -198,6 +218,7 @@ class Bundle:
         tick_fields = {
             "npc": self.npc.resident,
             "fabric": self.fabric.peers,
+            "resource": self.resource.units or self.resource.reachable,
         }
         for name, value in tick_fields.items():
             if not value and name not in self.plane_reasons:
@@ -254,6 +275,11 @@ class Bundle:
                 setattr(bundle, key, value)
         if "npc" in raw:
             bundle.npc = NPCState(**raw["npc"])
+        if "resource" in raw and raw["resource"] is not None:
+            # Restored as the dataclass, not the dict: validate() reads
+            # .units and .reachable, and a dict there raises AttributeError
+            # inside the writer, which then skips the whole bundle.
+            bundle.resource = ResourceState(**raw["resource"])
         if "deadline" in raw:
             bundle.deadline = DeadlineState(**raw["deadline"])
         if "induction" in raw:
