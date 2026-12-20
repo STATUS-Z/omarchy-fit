@@ -1,6 +1,10 @@
 .PHONY: check full-delta install readme clean
 
 PYTHON ?= python3
+# The harness needs root for the BPF map, the cgroup writes, and the privileged
+# gates. `make full-delta` therefore re-executes itself under sudo rather than
+# running the harness unprivileged and reporting a dozen spurious failures.
+SUDO ?= sudo
 
 # The gate. Unprivileged, so it runs anywhere; `full-delta` is the CI variant.
 check:
@@ -18,7 +22,7 @@ check:
 # this repository exists to make impossible, so it fails the build rather than
 # printing a warning nobody reads.
 full-delta:
-	$(PYTHON) verify_full.py --build --run --json > full_delta_report.json
+	$(SUDO) -E env "PATH=$(PATH)" $(PYTHON) verify_full.py --build --run --json > full_delta_report.json
 	$(PYTHON) - <<'PY'
 	import json, sys
 
@@ -49,15 +53,15 @@ full-delta:
 
 # Regenerate the measured block in the README from a real run.
 readme:
-	sudo $(PYTHON) verify_full.py --build --run --readme
+	$(SUDO) -E env "PATH=$(PATH)" $(PYTHON) verify_full.py --build --run --readme
 
 # Verify the README is not stale relative to this run.
 readme-check:
-	$(PYTHON) verify_full.py --check-readme
+	$(SUDO) -E env "PATH=$(PATH)" $(PYTHON) verify_full.py --check-readme
 
 install:
-	sudo ./apply.sh
+	$(SUDO) ./apply.sh
 
 clean:
 	rm -f full_delta_report.json bpf/npc.o bpf/sched_ext.bpf.o
-	rm -rf monitor/target
+	rm -rf monitor/target scheduler/target
