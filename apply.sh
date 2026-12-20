@@ -5,8 +5,25 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 LIB=/usr/local/lib/omarchy-fit
 STATE=/var/lib/omarchy-fit
-MODULES="config.py sigs.py cgraph.py taxonomy.py polytope.py hierarchy.py prestage.py trfeed.py fitd.py bundle.py deadline.py induction.py npc.py scheduler.py transport.py fabric.py reach.py nas.py unawareness.py execution.py transport_evo.py resource.py"
-TOOLS="verify.py verify_delta.py verify_behavior.py verify_all.py verify_full.py"
+# Every module in the tree is installed, not a hand-maintained list.
+#
+# The list used to be explicit and drifted four times: deadline_workload.py,
+# dht_backend.py, policy.py, and power.py all shipped in the repo and were never
+# installed, so the daemon imported fine while its execution plane was partly
+# absent. A list that must be edited whenever a file is added will be wrong
+# again; deriving it cannot be.
+MODULES=""
+for f in "$ROOT"/*.py; do
+  base=$(basename "$f")
+  case "$base" in
+    verify*.py) continue ;;   # tools are installed below with exec permissions
+  esac
+  MODULES="$MODULES $base"
+done
+TOOLS=""
+for f in "$ROOT"/verify*.py; do
+  [ -f "$f" ] && TOOLS="$TOOLS $(basename "$f")"
+done
 
 install -d "$LIB" "$STATE" /etc/omarchy-fit
 for m in $MODULES; do
