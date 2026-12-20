@@ -35,6 +35,38 @@ for t in $TOOLS; do
   [ -f "$ROOT/$t" ] && install -m 0755 "$ROOT/$t" "$LIB/$t"
 done
 
+# ---- the upgrade bracket --------------------------------------------------
+#
+# Hooks go to /etc/pacman.d/hooks, NOT /usr/share/libalpm/hooks. Omarchy ships its
+# own ALPM guard hook under the latter, and a package update replaces that whole
+# directory — so a hook of ours placed there would vanish during the very upgrade
+# it exists to bracket.
+install -d /etc/pacman.d/hooks
+install -d "$LIB/hooks"
+for hook in "$ROOT"/hooks/*.hook; do
+  [ -f "$hook" ] || continue
+  install -m 0644 "$hook" "/etc/pacman.d/hooks/$(basename "$hook")"
+done
+for script in "$ROOT"/hooks/*.sh; do
+  [ -f "$script" ] || continue
+  install -m 0755 "$script" "$LIB/hooks/$(basename "$script")"
+done
+
+# The hook bodies call $LIB/omarchy-fit-pre.sh, but they are installed under
+# $LIB/hooks/. Link them at the top level so the hook's Exec path resolves, and
+# so a reader can find them without knowing the subdirectory.
+for script in "$ROOT"/hooks/*.sh; do
+  [ -f "$script" ] || continue
+  ln -sf "$LIB/hooks/$(basename "$script")" "$LIB/$(basename "$script")"
+done
+
+# The runtime directories the bracket writes. Both are under /run, so they are
+# cleared on boot — which is correct: a transaction record from a previous boot
+# describes a transaction that can no longer be in flight.
+install -d /run/omarchy-fit
+install -d /var/lib/omarchy-fit/upgrade
+
+
 # /tmp on tmpfs. Tagged so a re-run is a no-op and so removal is obvious.
 if ! grep -q 'omarchy-fit tmpfs' /etc/fstab 2>/dev/null; then
   printf '\n# omarchy-fit tmpfs\ntmpfs /tmp tmpfs rw,nosuid,nodev,noatime,size=1G,mode=1777 0 0\n' >> /etc/fstab
@@ -50,6 +82,16 @@ if python3 "$LIB/verify.py" --quiet; then
   if [ -f "$ROOT/bpf/npc.o" ]; then
   install -d /usr/local/lib/omarchy-fit/bpf
   install -m 0644 "$ROOT/bpf/npc.o" /usr/local/lib/omarchy-fit/bpf/npc.o
+  # The scheduler object is installed beside the NPC map object, so the loader
+  # can find both without knowing where the repository lives.
+  if [ -f "$ROOT/bpf/npc-sched_ext.o" ]; then
+    install -m 0644 "$ROOT/bpf/npc-sched_ext.o" /usr/local/lib/omarchy-fit/bpf/npc-sched_ext.o
+  fi
+  # An older install wrote a differently-named scheduler object. It is removed
+  # rather than left in place: a stale object at the old path loads successfully
+  # and registers nothing, so the loader would report a refusal that looks benign
+  # while the real program was never tried.
+  rm -f /usr/local/lib/omarchy-fit/bpf/sched_ext.bpf.o
   # The daemon pins its NPC map here. Without the directory, pinning fails with
   # E2BIG and the bundle reports the population as unavailable for a reason that
   # was fixable at install time.
@@ -58,6 +100,21 @@ if python3 "$LIB/verify.py" --quiet; then
 else
   echo "note: bpf/npc.o not built; run bpf/build.sh to enable NPC observation"
 fi
+
+# The Rust binaries. Both are optional: the daemon falls back to the Python paths
+# when they are absent, and the harness reports which loader it used.
+for binary in \
+  "$ROOT/monitor/target/release/vpower" \
+  "$ROOT/scheduler/target/release/omarchy-fit-sched"; do
+  if [ -f "$binary" ]; then
+    install -m 0755 "$binary" "/usr/local/bin/$(basename "$binary")"
+    echo "installed $(basename "$binary")"
+  fi
+done
+
+# Record the kernel the BPF objects were built against, so a later skew is
+# detectable without waiting for the next upgrade to bracket it.
+uname -r > /var/lib/omarchy-fit/kernel-at-build 2>/dev/null || true
 
 echo "omarchy-fit installed; module self-check passed"
 else

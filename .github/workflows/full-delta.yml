@@ -1,0 +1,58 @@
+name: full-delta
+
+# The merge condition, from spec/model.tex section 1.10:
+#
+#     Merge(PR) = 1  <=>  Gate_upg = 1  and  NoSilentDefaults = 1
+#
+# This workflow is the executable form of that predicate. It runs the harness,
+# uploads the report as an artifact, and fails when any row is a value of null
+# with no reason beside it.
+#
+# A note on privilege: `--run` enables the gates that perturb the host and need
+# root. GitHub's runners are disposable, so perturbing one is free — but the
+# upgrade bracket's real mode is still refused there, because a runner is not a
+# disposable Omarchy VM and `omarchy update` does not exist on it. That refusal is
+# the correct result, not a gap.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  full-delta:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install BPF build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libbpf-dev linux-tools-common \
+            linux-tools-generic bpftool
+
+      - name: Run the full delta
+        # `sudo` because the harness opens BPF maps and writes cgroups. The
+        # Makefile target writes full_delta_report.json.
+        run: sudo -E env "PATH=$PATH" make full-delta
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-delta-report
+          path: full_delta_report.json
+          if-no-files-found: error
+
+      - name: Check the README is not stale
+        # Only meaningful after a successful run: a stale check against a failed
+        # report would report the failure twice and hide which one mattered.
+        if: success()
+        run: sudo -E env "PATH=$PATH" make readme-check

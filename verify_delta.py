@@ -50,6 +50,31 @@ REQUIRED_MODEL_SYMBOLS = (
     r"\mathrm{reach}_t",
     r"F(a)",
     r"\arg\max",
+    # The composition layer.
+    r"\mathrm{Cell}(\Delta_t)",
+    r"\mathrm{Dist}_t(x)",
+    r"\mathrm{Gate}_{\mathrm{align}}",
+    r"E_c(t)",
+    r"\Delta_{\mathrm{diff}}",
+    r"\sigma^{\star}",
+    r"\tau_b^{\mathrm{eff}}",
+    r"\delta_{\mathrm{hop}}",
+    r"h_t",
+    r"\mathcal{S}_{\mathrm{coh}}",
+    r"\mathrm{propose}_t",
+    r"\mathrm{Replay}(t)",
+    r"\mathrm{self\_overhead}_t",
+    r"\mathrm{corr}(f_i,f_j)",
+    r"\mathrm{active\_modes}(t)",
+    # The survival layer.
+    r"\langle\mathcal{B}\rangle_U",
+    r"\mathrm{Pre}(U)",
+    r"\mathrm{Post}(U)",
+    r"\mathcal{I}_{\mathrm{upg}}",
+    r"I_{\mathrm{upg},6}",
+    r"\mathrm{Recover}(\mathcal{B})",
+    r"\mathrm{Compatible}(d,s)",
+    r"\mathrm{Merge}(\mathrm{PR})",
 )
 
 failures: list[str] = []

@@ -98,5 +98,36 @@ class Prestage:
                 warmed += max(1, (end - start) // 4096)
         return warmed
 
+    def warm_partner(self, partners):
+        """Graph-aware pre-staging: warm the working set of the coupled partner.
+
+        The n-gram predicts which *syscall* comes next; this predicts which
+        *process* will need memory next, which is a different question and the one
+        a coupling graph can answer:
+
+            p_hat(a) = argmax_{b:(a,b) in E_obs} coupling_freq(a,b)
+            Prestage(a) = MADV_WILLNEED(working_set(p_hat(a)))
+
+        `partners` is `cgraph.Coupling.partners(a)`, already sorted by frequency,
+        so the first entry is the argmax and no scan is needed here.
+
+        The reason this is worth doing at all: a process that is about to be woken
+        by its most-coupled partner will touch that partner's pages almost
+        immediately, and those pages were reclaimed if the partner has been
+        sleeping. Warming them before the wake turns a page-fault storm into
+        nothing.
+
+        Returns the pages advised. A partner that exited between the graph update
+        and this call is skipped, not retried.
+        """
+        if not partners:
+            return 0
+        self.issued += 1
+        warmed = 0
+        for pid, _freq in partners[:1]:
+            warmed += self._warm_maps(pid)
+        self.warmed += warmed
+        return warmed
+
     def summary(self):
         return {"warmed": self.warmed, "issued": self.issued}

@@ -159,6 +159,26 @@ class Bundle:
     # field at zero with no reason is a failure, not an absence.
     plane_reasons: dict[str, str] = field(default_factory=dict)
 
+    # ---- composition layer ------------------------------------------------
+    # The alignment distribution over every decision ever classified. A dict
+    # rather than a dataclass because it is a histogram whose keys are the nine
+    # cells, and a fixed shape would have to be edited when the cell set changes.
+    alignment_distribution: dict[str, Any] = field(default_factory=dict)
+
+    # Per-class energy attribution. `{"ok": bool, "classes": [...], "reason": str}`
+    # from `energy.attribute`, or empty when no tick has attributed any.
+    energy_per_class: dict[str, Any] = field(default_factory=dict)
+
+    # The typed failure modes active in this bundle. A list of names from the
+    # closed set in `failure_modes.MODES`.
+    active_failure_modes: list[str] = field(default_factory=list)
+
+    # The daemon's own share of machine CPU, bounded by `SELF_OVERHEAD_MAX`.
+    self_overhead: dict[str, Any] = field(default_factory=dict)
+
+    # The upgrade bracket's phase, and whether a kernel skew is outstanding.
+    upgrade_state: dict[str, Any] = field(default_factory=dict)
+
     # ---- validation ------------------------------------------------------
 
     def validate(self) -> list[str]:
@@ -231,6 +251,31 @@ class Bundle:
         latencies = [pair[0] for pair in self.fabric.curve]
         if latencies != sorted(latencies):
             problems.append("fabric.curve latencies are not sorted")
+
+        # Every active failure mode must be a member of the closed set. This is
+        # checked here rather than only in the harness so a bundle written by a
+        # buggy daemon cannot claim a mode the vocabulary does not contain.
+        try:
+            import failure_modes
+
+            unknown = [m for m in self.active_failure_modes
+                       if m not in failure_modes.MODES]
+            if unknown:
+                problems.append(
+                    "active_failure_modes contains names outside the closed set: "
+                    + ", ".join(unknown)
+                )
+        except ImportError:
+            pass
+
+        # The composition fields are mappings. A caller that put a string or a
+        # list where a mapping belongs built this bundle wrong.
+        for name in ("alignment_distribution", "energy_per_class",
+                     "self_overhead", "upgrade_state"):
+            if not isinstance(getattr(self, name), dict):
+                problems.append(f"{name} must be a mapping")
+        if not isinstance(self.active_failure_modes, list):
+            problems.append("active_failure_modes must be a list")
 
         return problems
 

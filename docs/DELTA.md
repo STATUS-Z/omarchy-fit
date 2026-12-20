@@ -59,6 +59,92 @@ feasible set can be non-empty, not a constant in the fitness function.
 **Classical unawareness** adds an architectural rule: the control plane may see
 deadline and transport metadata, but never the payload of the coherence layer.
 
+## What the composition layer adds
+
+The execution plane measures each subsystem. The composition layer adds the
+constraints *between* them — the places where one measurement changes what another
+is permitted to do. It adds no new measurement of the machine; it adds the algebra
+that makes existing measurements constrain each other.
+
+**Alignment classification** gives every policy decision a cell. Only Chaotic Evil
+is forbidden, because it is the one combination — relax the structure *and* reduce
+capacity — with no defence. The gate is over the distribution, so one instance
+fails it permanently.
+
+**Per-cgroup energy attribution** divides the RAPL package delta by `cpu.stat`
+usage share. It is an assumption, labelled as one, and a class with no energy gets
+a reason rather than a zero.
+
+**Differential v-power** compares two configurations by energy per unit time, or
+CPU seconds per unit time when RAPL is absent. The result carries its source, so a
+relative comparison can never be read as an absolute power figure.
+
+**Adversarial induction** maximises the deadline miss rate over an enumerated
+profile space, bounded by iterations and wall clock. Stopping early reports that
+the space is not exhausted, so "nothing breaks it" is distinguishable from "we
+stopped looking".
+
+**Typed failure modes** close the vocabulary of refusals at eleven names. A mode is
+not an error; it is a refusal that was named instead of silent.
+
+**Deadline inheritance** propagates a deadline backwards through the coupling graph
+as `min(tau_b, tau_a - delta_hop)`, with `delta_hop` the *median* measured edge
+latency. It only ever tightens, so a graph bug cannot weaken a requirement.
+
+**Thermal margin** scales the coherence deadline by `(T_crit - T_t)/(T_crit -
+T_idle)`. The deadline tightens as the package heats, which is the opposite of a
+governor that slows work down: the work is asked to finish before the clock is
+throttled underneath it.
+
+**Two-layer separation** guarantees the coherent set a bandwidth share at least its
+own utilisation plus epsilon, and refuses with the arithmetic when the reservation
+falls short.
+
+**Negotiation** accepts an NPC's proposal only inside the envelope, and counts
+refusals rather than clamping. Clamping would let an NPC reach a state it never
+proposed.
+
+**Deterministic replay** records each tick's inputs and outputs, and reconstructs
+them through the transition. A divergence is reported; a record with no writes is
+refused, because a replay with nothing to compare against has proved nothing.
+
+**Self-overhead bounding** measures the daemon's share of machine CPU over an
+interval and fails the gate when it exceeds the bound. An unmeasurable ratio does
+not pass.
+
+**Correlation discovery** promotes a feature pair to a gate row only after replay
+confirms the relation is deterministic, so a gate is never manufactured from a
+single run.
+
+## What the survival layer adds
+
+**The upgrade bracket.** Omarchy routes every mutation through a PID 1 scope
+because upgrading systemd reexecs both the system manager and every user manager
+mid-transaction; a `pacman` in a user-session scope can be SIGKILLed by that reexec
+and abandon the transaction. The bracket snapshots and pauses before, reattaches
+and reloads after.
+
+**Hooks in `/etc/pacman.d/hooks`.** Omarchy's own ALPM guard lives under
+`/usr/share/libalpm/hooks`, and a package update replaces that tree. A hook of ours
+placed there would vanish during the upgrade it exists to bracket.
+
+**Watchdog recovery.** Pacman skips post-transaction hooks on failure, so a failed
+upgrade leaves the plane paused with no post-hook. The daemon's tick calls
+`upgrade.recover()` every iteration; it is one `stat` when there is nothing to do.
+
+**A system unit survives the reexec.** PID 1 keeps its cgroup and children when
+systemd reexecs itself, so a system-scoped daemon is not signalled mid-upgrade. A
+user-session scope *is* killed, which is why Omarchy routes transactions through
+`systemd-run --scope` from PID 1. The pre-hook additionally stops the unit, so it
+is not running while packages unpack, and the post-hook starts it again.
+
+**Schema versioning.** A snapshot from an older daemon is migrated one step at a
+time; one from a newer daemon is refused, because this code cannot know what its
+extra fields mean.
+
+**A real upgrade is never claimed.** `upgrade_real` runs `omarchy update` only in a
+disposable VM and is `not_run` everywhere else. The current row is `not_run`.
+
 ## Model
 
 `spec/model.tex` is the machine-readable model. It is ASCII LaTeX, readable by

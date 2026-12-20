@@ -272,9 +272,18 @@ class Fit:
         `self.cgroup_of` is class-signature -> cgroup name, which is the mapping
         the plane needs to apply a policy to the right cgroup. `weights` is
         cgroup-name -> weight and cannot answer that question.
+
+        The coupling graph and the foreground deadline are passed through so
+        deadline inheritance has an edge set to propagate over. Without them the
+        plane still ticks; inheritance is skipped with a recorded reason.
         """
+        deadlines = {}
+        if self.foreground:
+            deadlines[self.foreground] = config.DEADLINE_NS
         try:
-            self.delta = self.plane.tick(weights, self.cgroup_of)
+            self.delta = self.plane.tick(
+                weights, self.cgroup_of, deadlines, self.graph
+            )
         except Exception as exc:  # noqa: BLE001 - a plane fault must not stop scheduling
             self.delta = execution.BundleDelta(
                 reasons={"plane": f"{type(exc).__name__}: {exc}"}
@@ -368,6 +377,35 @@ class Fit:
         )
         self.save(name, signature, hot_mb, cold_mb, probes)
 
+    def _failure_modes(self):
+        """The typed modes this tick's bundle proves active.
+
+        Built from a provisional bundle rather than from the delta directly, so
+        the predicates in `failure_modes.py` read the same shape they will read
+        from disk. A predicate that needed a different input here would be a
+        predicate that disagrees with the harness.
+        """
+        try:
+            import failure_modes
+
+            provisional = bundle.Bundle(
+                scheduler_backend=(
+                    self.delta.scheduler_backend if self.delta else "portable"
+                ),
+                npc=self.delta.npc if self.delta else bundle.NPCState(),
+                fabric=self.delta.fabric if self.delta else bundle.FabricState(),
+                nas=self.delta.nas if self.delta else bundle.NASState(),
+                induction=self.delta.induction if self.delta else bundle.InductionSample(),
+                transport_lineage=(
+                    dict(self.delta.transport_lineage) if self.delta else {}
+                ),
+                upgrade_state=dict(self.delta.upgrade) if self.delta else {},
+                plane_reasons=dict(self.delta.reasons) if self.delta else {},
+            )
+            return failure_modes.names(provisional)
+        except Exception:  # noqa: BLE001 - a naming fault must not stop the write
+            return []
+
     def save(self, name, signature, hot_mb, cold_mb, probes):
         density, edges = self.graph.density()
         # `admitted` is computed in tick(); save() is also reachable on its own,
@@ -439,6 +477,25 @@ class Fit:
                     ),
                     plane_reasons=(
                         dict(self.delta.reasons) if self.delta else {"plane": "not started"}
+                    ),
+                    # The composition layer's state. Each comes from the delta
+                    # rather than being recomputed here, so the bundle records
+                    # what the tick actually classified rather than a second
+                    # opinion computed at write time.
+                    alignment_distribution=(
+                        dict(self.delta.alignment) if self.delta else {}
+                    ),
+                    energy_per_class=(
+                        dict(self.delta.energy_per_class) if self.delta else {}
+                    ),
+                    active_failure_modes=(
+                        self._failure_modes() if self.delta else []
+                    ),
+                    self_overhead=(
+                        dict(self.delta.self_overhead) if self.delta else {}
+                    ),
+                    upgrade_state=(
+                        dict(self.delta.upgrade) if self.delta else {}
                     ),
                 ),
                 config.BUNDLE,
