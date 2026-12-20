@@ -70,6 +70,8 @@ def check_contract(report: dict) -> bool:
         "negotiation", "replay", "self_overhead", "discovery", "energy",
         # The survival layer.
         "upgrade", "upgrade_state", "verify_upgrade",
+        # The boost layer.
+        "boost", "dispatch", "verify_boost",
     ]
     failed = []
     for name in modules:
@@ -894,6 +896,305 @@ def check_wiring(report: dict) -> bool:
     return not dead
 
 
+def check_boost(report: dict, run: bool) -> bool:
+    """The boost layer: window, rate, sustain threshold, and the cap check.
+
+    Runs `verify_boost.sim` always, which is deterministic and touches no hardware.
+    The live probe runs only with `--run`, because it perturbs the host, and on this
+    VM it refuses for three separately-named reasons.
+    """
+    import verify_boost
+
+    simulated = verify_boost.sim()
+    row: dict = {
+        "ok": simulated["ok"],
+        "status": simulated["status"],
+        "checks": len(simulated["checks"]),
+        "failures": simulated["failures"],
+        "sustain_threshold": simulated["sustain_threshold"],
+        "rate": simulated["rate"],
+        "reason": simulated["reason"],
+    }
+
+    if run:
+        live = verify_boost.live()
+        row["live"] = {
+            "status": live["status"],
+            "local_probe": {
+                "hardware": live["local_probe"].get("hardware"),
+                "source": live["local_probe"].get("source"),
+                "reason": (live["local_probe"].get("reason") or "")[:200],
+            },
+            "boost_status": live["boost"]["status"],
+            "dispatch_grew": live["dispatch"].get("grew"),
+            "reason": live["reason"],
+        }
+        row["ok"] = bool(simulated["ok"] and live["ok"])
+    else:
+        row["live"] = {"status": "not_run", "reason": "pass --run to probe the host"}
+
+    report["boost"] = row
+    return bool(row["ok"])
+
+
+def check_boost_trajectory(report: dict) -> bool:
+    """The trajectory gate: monotone accepted, a dip refused, a cap refused.
+
+    Three assertions, because a gate that only accepts has not been shown to
+    refuse. The window is synthetic and time-relative to now, so it is deterministic
+    within a run.
+    """
+    import time
+
+    import boost
+    import config
+
+    now = time.monotonic()
+    threshold = boost.sustain_threshold()[0] or 1.0
+
+    rising = [
+        {"at": now - 3.0, "boost": threshold * 0.3, "fabric": 0.1, "cap_imposed": False},
+        {"at": now - 2.0, "boost": threshold * 0.8, "fabric": 0.3, "cap_imposed": False},
+        {"at": now - 1.0, "boost": threshold * 2.0, "fabric": 0.9, "cap_imposed": False},
+    ]
+    accepted = boost.trajectory(rising)
+
+    dipped = [dict(s) for s in rising]
+    dipped[1] = {"at": now - 2.0, "boost": threshold * 0.1, "fabric": 0.3,
+                 "cap_imposed": False}
+    refused = boost.trajectory(dipped)
+
+    capped = [dict(s, cap_imposed=True) for s in rising]
+    cap_refused = boost.trajectory(capped)
+
+    ok = (
+        accepted["ok"] and accepted["monotone"] and accepted["crossed"]
+        and not refused["ok"] and not refused["monotone"]
+        and not cap_refused["ok"] and cap_refused["cap_imposed"]
+    )
+
+    report["boost_trajectory"] = {
+        "ok": ok,
+        "accepted_monotone_rise": accepted["ok"],
+        "final": accepted["final"],
+        "sustain_threshold": accepted["sustain_threshold"],
+        "refused_dip": not refused["ok"],
+        "refused_cap": not cap_refused["ok"],
+        "window_s": config.BOOST_TRAJECTORY_WINDOW_S,
+        "samples": accepted["samples"],
+    }
+    return ok
+
+
+def check_autocatalytic(report: dict) -> bool:
+    """Growth beats consumption above `B*`, and the local dispatcher does not lie.
+
+    The loop is checked at a synthetic boost twice `B*` (growth must win) and at
+    half of it (consumption must win). Then the local dispatcher is checked to
+    report no growth, because a dispatcher that claimed growth would make
+    `autocatalytic` true by construction and the whole row meaningless.
+    """
+    import boost
+    import config
+    import dispatch
+
+    threshold = boost.sustain_threshold()[0]
+    if threshold is None:
+        report["autocatalytic"] = {
+            "ok": False,
+            "reason": "no sustain threshold; the loop cannot be evaluated",
+        }
+        return False
+
+    above = boost.autocatalytic(
+        previous_fabric=0.0, current_fabric=1.0,
+        boost_rate=boost.BoostRate(total=threshold * 2.0),
+    )
+    below = boost.autocatalytic(
+        previous_fabric=0.0, current_fabric=1.0,
+        boost_rate=boost.BoostRate(total=threshold * 0.5),
+    )
+
+    # The local dispatcher must not claim the fabric grew.
+    import bundle
+
+    fabric = bundle.FabricState(backend="local", peers=3, reachable=True, usable=1.0)
+    receipt = dispatch.dispatch(["crit"], fabric, slack_ns=1_000_000)
+
+    ok = (
+        above["growth"] > above["consumption"] and above["net"] > 0
+        and below["growth"] < below["consumption"] and below["net"] < 0
+        and receipt.ok and not receipt.grew
+    )
+
+    report["autocatalytic"] = {
+        "ok": ok,
+        "sustain_threshold": round(threshold, 6),
+        "above": {"growth": above["growth"], "consumption": above["consumption"],
+                  "net": above["net"]},
+        "below": {"growth": below["growth"], "consumption": below["consumption"],
+                  "net": below["net"]},
+        "dispatcher": receipt.as_dict(),
+        "dispatcher_honest": not receipt.grew,
+        "exponent": config.BOOST_GROWTH_EXPONENT,
+    }
+    return ok
+
+
+def check_boost_sustain(report: dict) -> bool:
+    """`B*` is estimated from the closed form, or refused with a reason.
+
+    The closed form is `(beta/alpha)^(1/(p-1))`. A `p <= 1` must be refused rather
+    than producing a threshold, because a linear or sublinear loop is a different
+    system and must not be reported as this one.
+    """
+    import boost
+    import config
+
+    threshold, why = boost.sustain_threshold()
+
+    # A `p <= 1` loop must be refused. Checked by temporarily lowering the exponent,
+    # so the refusal path is exercised rather than assumed.
+    original = config.BOOST_GROWTH_EXPONENT
+    try:
+        config.BOOST_GROWTH_EXPONENT = 1.0
+        refused, refused_why = boost.sustain_threshold()
+    finally:
+        config.BOOST_GROWTH_EXPONENT = original
+
+    ok = (
+        threshold is not None and threshold > 0
+        and refused is None and bool(refused_why)
+    )
+
+    report["boost_sustain"] = {
+        "ok": ok,
+        "sustain_threshold": round(threshold, 6) if threshold is not None else None,
+        "reason": why,
+        "refused_linear_exponent": refused is None,
+        "refusal_reason": refused_why[:120],
+        "exponent": config.BOOST_GROWTH_EXPONENT,
+        "alpha": config.BOOST_GROWTH_ALPHA,
+        "beta": config.BOOST_CONSUMPTION_BETA,
+    }
+    return ok
+
+
+def check_boost_cap(report: dict) -> bool:
+    """No ceiling exists, and the code is checked rather than the claim.
+
+    Two checks. First, a probe reporting a huge margin must produce a huge rate with
+    nothing clamping it. Second, the source is scanned for a cap: no `BOOST_MAX`,
+    no `BOOST_CEILING`, and no `min(` applied to the composed total.
+
+    The source scan is the part that matters. A test can only exercise the paths it
+    thinks of, and a `min(total, M)` added later on a path the test does not cover
+    would pass every value assertion while making the claim false.
+    """
+    import pathlib
+    import re
+
+    import boost
+
+    # A rate that a cap would truncate.
+    synthetic = {"hardware": True, "thermal_margin": 1e6, "freq_mhz": 2000}
+    window = boost.BoostWindow(
+        open=True, slack_ns=config.BOOST_WINDOW_MIN_NS * 10,
+        fabric_reachable=True, fabric_density=1.0, alignment_cell="LG",
+    )
+    import bundle as bundle_module
+
+    view = bundle_module.Bundle(
+        fabric=bundle_module.FabricState(
+            backend="local", peers=3, reachable=True, usable=1.0,
+            curve=[(1000, 1.0), (2000, 1.0)],
+        ),
+    )
+    huge = boost.rate(window, view, local_probe=synthetic)
+    uncapped = huge.total > 1e5
+
+    # The source scan. Comments and docstrings discuss the absence of a cap at
+    # length — that prose is the point — so the scan must look at *code*, not at
+    # every occurrence of the word. Each file is stripped of comments and
+    # docstrings before it is searched, otherwise the explanation of why there is no
+    # ceiling trips the check for a ceiling.
+    root = pathlib.Path(ROOT)
+    offenders: list[str] = []
+
+    def code_only(text: str) -> str:
+        """Strip `#` comments and triple-quoted blocks, keeping code spacing.
+
+        Tokens are joined with a space *except* where the original had none, so
+        `min(a, b)` does not become `min ( a , b )`. Joining everything with a space
+        was a real defect: the cap scan then never matched `min(` and passed
+        vacuously on a file with a planted cap, which is worse than not having the
+        scan.
+        """
+        import io
+        import tokenize
+
+        out: list[str] = []
+        last_end = (1, 0)
+        try:
+            for token in tokenize.generate_tokens(io.StringIO(text).readline):
+                if token.type in (tokenize.COMMENT, tokenize.STRING):
+                    # A STRING token may be a docstring or a real literal. Keeping
+                    # it would re-admit the prose, and no cap is expressed as a
+                    # string literal, so both are dropped.
+                    continue
+                if token.type in (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT,
+                                  tokenize.DEDENT, tokenize.ENCODING):
+                    out.append("\n")
+                    last_end = token.end
+                    continue
+                # Preserve adjacency: if this token starts on the same row where
+                # the previous one ended and there is no gap, no space is inserted.
+                if out and token.start == last_end and out[-1] != "\n":
+                    out.append(token.string)
+                else:
+                    out.append(" " + token.string)
+                last_end = token.end
+        except (tokenize.TokenError, IndentationError):
+            # A file that will not tokenize is scanned raw rather than skipped:
+            # skipping would let a syntax error hide a cap.
+            return text
+        return "".join(out)
+
+    for name in ("boost.py", "dispatch.py", "execution.py", "bundle.py", "config.py"):
+        path = root / name
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        code = code_only(text)
+        for constant in ("BOOST_MAX", "BOOST_CEILING"):
+            if re.search(rf"\b{constant}\b", code):
+                offenders.append(f"{name} declares {constant}")
+        # A `min(` applied to the rate composition. The composed total is built
+        # from `local` and `fabric`, so a cap can be written against any of the
+        # three names — `min(local + fabric, M)` is the same ceiling as
+        # `min(total, M)` and the scan must catch both. Verified by planting each
+        # form and confirming the check fails.
+        for match in re.finditer(r"\bmin\(([^)]*)\)", code):
+            args = match.group(1)
+            if any(name in args for name in ("total", "local", "fabric")):
+                offenders.append(f"{name}: min({args[:48]}) clamps the rate")
+
+    ok = uncapped and not offenders
+
+    report["boost_cap"] = {
+        "ok": ok,
+        "cap_imposed": False,
+        "uncapped_rate": round(huge.total, 3),
+        "cap_evidence": (
+            f"a margin of 1e6 produced a rate of {huge.total:.1f} with no clamp"
+        ),
+        "source_offenders": offenders,
+        "constants_checked": ["BOOST_MAX", "BOOST_CEILING"],
+    }
+    return ok
+
+
 def check_bundle(report: dict) -> bool:
     """A real daemon tick must produce a bundle with populated plane fields.
 
@@ -1333,6 +1634,65 @@ def render_measured(report: dict) -> str:
                if li.get("evidence_level") else "")
             + (f" — {_cell(li.get('reason'))}" if li.get('reason') else "")
             + " |"
+        )
+
+    # ---- the boost layer --------------------------------------------------
+    bo = rows.get("boost", {})
+    if bo:
+        rate = bo.get("rate") or {}
+        live = bo.get("live") or {}
+        lines.append(
+            f"| boost | {status('boost')} | "
+            f"{_cell(bo.get('status'))}, {_cell(bo.get('checks'))} checks, "
+            f"B*={_cell(bo.get('sustain_threshold'))}, "
+            f"rate local={_cell(rate.get('local'))} "
+            f"fabric={_cell(rate.get('fabric'))} "
+            f"total={_cell(rate.get('total'))}"
+            + (f"; live {_cell(live.get('status'))}" if live else "")
+            + (f" — {_cell(bo.get('reason'))}" if bo.get('reason') else "")
+            + " |"
+        )
+
+    bt = rows.get("boost_trajectory", {})
+    if bt:
+        lines.append(
+            f"| boost_trajectory | {status('boost_trajectory')} | "
+            f"monotone accepted (final {_cell(bt.get('final'))} over B* "
+            f"{_cell(bt.get('sustain_threshold'))}), "
+            f"dip refused={_cell(bt.get('refused_dip'))}, "
+            f"cap refused={_cell(bt.get('refused_cap'))}, "
+            f"window {_cell(bt.get('window_s'))}s |"
+        )
+
+    ac = rows.get("autocatalytic", {})
+    if ac:
+        above = ac.get("above") or {}
+        below = ac.get("below") or {}
+        lines.append(
+            f"| autocatalytic | {status('autocatalytic')} | "
+            f"above B*: g={_cell(above.get('growth'))} > c={_cell(above.get('consumption'))}, "
+            f"below: g={_cell(below.get('growth'))} < c={_cell(below.get('consumption'))}, "
+            f"dispatcher grew={_cell((ac.get('dispatcher') or {}).get('grew'))} |"
+        )
+
+    bs = rows.get("boost_sustain", {})
+    if bs:
+        lines.append(
+            f"| boost_sustain | {status('boost_sustain')} | "
+            f"B*={_cell(bs.get('sustain_threshold'))} from "
+            f"alpha={_cell(bs.get('alpha'))} beta={_cell(bs.get('beta'))} "
+            f"p={_cell(bs.get('exponent'))}, "
+            f"linear exponent refused={_cell(bs.get('refused_linear_exponent'))} |"
+        )
+
+    bc = rows.get("boost_cap", {})
+    if bc:
+        offenders = bc.get("source_offenders") or []
+        lines.append(
+            f"| boost_cap | {status('boost_cap')} | "
+            f"cap_imposed={_cell(bc.get('cap_imposed'))}, "
+            f"uncapped rate {_cell(bc.get('uncapped_rate'))}, "
+            f"{_cell(len(offenders))} source offender(s) |"
         )
 
     gates = rows.get("gates", {})
@@ -1794,6 +2154,12 @@ def main() -> int:
         ("upgrade_sim", lambda: check_upgrade_sim(report)),
         ("upgrade_real", lambda: check_upgrade_real(report)),
         ("lean_identity", lambda: check_lean_identity(report)),
+        # The boost layer.
+        ("boost", lambda: check_boost(report, args.run)),
+        ("boost_trajectory", lambda: check_boost_trajectory(report)),
+        ("autocatalytic", lambda: check_autocatalytic(report)),
+        ("boost_sustain", lambda: check_boost_sustain(report)),
+        ("boost_cap", lambda: check_boost_cap(report)),
         ("gates", lambda: check_gates(report, args.run)),
     ]
 

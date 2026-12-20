@@ -5,7 +5,7 @@ daemon may only move a workload between the admitted set and the rest; it may
 never invent a class it has not observed.
 """
 
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 CG_ROOT = "/sys/fs/cgroup/omarchy-fit"
 STATE = "/var/lib/omarchy-fit"
@@ -148,3 +148,49 @@ HOOK_LIB = "/usr/local/lib/omarchy-fit"
 # The state schema. Bumped whenever Bundle gains a field, so a daemon reading a
 # snapshot written by an older version knows to migrate rather than misread.
 STATE_SCHEMA = 1
+
+# ---- the boost layer ------------------------------------------------------
+# The autocatalytic draw. There is deliberately **no** BOOST_MAX and no
+# BOOST_CEILING here: the model states `not exists M : forall t, b_t <= M`, and a
+# constant named BOOST_MAX would be exactly the imposed ceiling the layer is
+# defined against. A bound that exists in config is a bound the code can apply,
+# and the whole claim is that nothing applies one.
+#
+# Local physics still binds the *local* portion — thermal and power headroom are
+# real — but the fabric portion is measured density with no imposed cap.
+
+# The window predicate. A window opens on deadline slack, reachability, fabric
+# capacity at the deadline, and alignment. The slack floor is the only magnitude
+# threshold, and it is about whether there is time to spend, not about how large
+# the boost may become.
+BOOST_WINDOW_MIN_NS = 200_000     # minimum deadline slack to open a window
+
+# The trajectory window, in seconds. The gate measures monotonicity across this
+# span; it does not claim to have measured the limit.
+BOOST_TRAJECTORY_WINDOW_S = 10.0
+
+# Units dispatched to the fabric per batch.
+BOOST_DISPATCH_BATCH = 4.0
+
+# The minimum fabric growth that counts as growth rather than measurement noise.
+BOOST_GROWTH_EPS = 1e-9
+
+# Bounded history for the sustain-threshold estimate. A daemon that ran for months
+# must not accumulate samples without limit; the estimate needs the recent shape,
+# not the whole past.
+BOOST_HISTORY_MAX = 256
+
+# The growth and consumption exponents of the autocatalytic loop:
+#
+#     g(B) = alpha * B^p,   c(B) = beta * B,   B* = (beta/alpha)^(1/(p-1))
+#
+# `p > 1` is what makes the loop autocatalytic: growth is superlinear in the boost
+# and consumption is linear, so above B* growth wins. With `p <= 1` the loop is
+# linear or sublinear and the sustain threshold is either absent or unstable, which
+# is a different system and must not be reported as this one.
+BOOST_GROWTH_EXPONENT = 2.0
+BOOST_GROWTH_ALPHA = 1.0
+BOOST_CONSUMPTION_BETA = 1.0
+
+# The local probe binary, when built.
+BOOST_PROBE = "/usr/local/lib/omarchy-fit/monitor/boost_probe"

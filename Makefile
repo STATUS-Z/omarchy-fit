@@ -59,6 +59,16 @@ readme:
 readme-check:
 	$(SUDO) -E env "PATH=$(PATH)" $(PYTHON) verify_full.py --check-readme
 
+# The boost layer: build the probe, then run the deterministic simulation.
+#
+# Deliberately no live gate here. `boost_live` spawns the probe and evaluates a real
+# window, which perturbs the host; making that a side effect of a build target is
+# how a "just build it" command ends up measuring the machine.
+boost:
+	cd monitor && cargo build --release --offline
+	$(PYTHON) verify_boost.py
+	$(PYTHON) verify_all.py boost
+
 install:
 	$(SUDO) ./apply.sh
 

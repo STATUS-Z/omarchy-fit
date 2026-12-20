@@ -75,6 +75,17 @@ REQUIRED_MODEL_SYMBOLS = (
     r"\mathrm{Recover}(\mathcal{B})",
     r"\mathrm{Compatible}(d,s)",
     r"\mathrm{Merge}(\mathrm{PR})",
+    # The boost layer.
+    r"\mathrm{BW}_t",
+    r"b_t^{\mathrm{local}}",
+    r"b_t^{\mathrm{fabric}}",
+    r"\nexists\,M",
+    r"B^{\ast}",
+    r"\frac{dF_t}{dt}",
+    r"\mathrm{Traj}_t",
+    r"\mathrm{Displaced}_t",
+    r"\mathrm{Darkfini}(\mathsf{B})",
+    r"\mathrm{Gate}_{\mathrm{boost}}",
 )
 
 failures: list[str] = []

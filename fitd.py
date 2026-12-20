@@ -510,6 +510,14 @@ class Fit:
                     upgrade_state=(
                         dict(self.delta.upgrade) if self.delta else {}
                     ),
+                    # The autocatalytic boost. Passed as the dataclass so the
+                    # bundle's validator reads `.status` and `.rate` directly.
+                    boost=(
+                        self.delta.boost if self.delta else bundle.BoostState(
+                            status="not_run",
+                            reason="no tick has run; the boost is evaluated per tick",
+                        )
+                    ),
                 ),
                 config.BUNDLE,
                 config.MODEL,
