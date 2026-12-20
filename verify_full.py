@@ -1182,6 +1182,17 @@ def render_measured(report: dict) -> str:
             f"total={_cell(al.get('total'))} |"
         )
 
+    wr = rows.get("wiring", {})
+    if wr:
+        dead = wr.get("dead_functions") or []
+        lines.append(
+            f"| wiring | {status('wiring')} | "
+            f"{_cell(wr.get('modules_scanned'))} modules scanned, "
+            f"{_cell(len(dead))} dead function(s)"
+            + (f": {_cell(', '.join(dead))}" if dead else "")
+            + f", {_cell(len(wr.get('allowed_uncalled') or []))} harness-only |"
+        )
+
     en = rows.get("energy_attribution", {})
     if en:
         lines.append(
