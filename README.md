@@ -177,6 +177,18 @@ had.
 
 ## Verifying
 
+The one command that runs everything and reports what it measured:
+
+```sh
+sudo python3 verify_full.py --build --run --json > full_delta_report.json
+```
+
+Every row in that report is a measured value or an explicit refusal. Its merge
+criterion is not "tests pass" but **no silent defaults**: a tick-produced field
+that is empty without a recorded reason is a failure.
+
+Individual gates:
+
 ```sh
 python3 verify.py                 # structure, no kernel interface
 python3 verify_delta.py           # the contract, and whether it is honest
@@ -201,23 +213,39 @@ where a fabricated figure would not be.
 
 ## Measured on this machine
 
-Release 0.9.0, VMware guest, 5.7 GB RAM, kernel 7.2.15-1-omarchy.
+Release 0.10.0, VMware guest, 5.7 GB RAM, kernel 7.2.15-1-omarchy.
 
-| Gate | Status | Measured |
+| Check | Status | Measured |
 |---|---|---|
 | structural | **pass** | `verify.py`, no kernel interface |
-| contract | **pass** | 28 checks over 17 invariants |
+| contract | **pass** | 31 checks over 20 invariants |
+| plane | **pass** | scheduler probe, NPC map, and transport backend all open |
+| bundle | **pass** | one tick writes `scheduler_backend=portable`, `npc.resident=1` pinned, `fabric.peers=3` |
+| transport_evo | **pass** | `t*` searched over a 162-point genome; best `n7-f2-k16-t50-r1` scoring 18.775 with `reach_t = 1` |
+| resource | **pass** | local provider grants within capacity, refuses over-capacity and late arrival |
+| power | **unmeasured** | no RAPL domain; a VM does not expose it to the guest |
 | identity | **pass** | NPC `born_ns` recovered in a separate process; `created False` |
 | transport | **pass** | `V_t` 8.15 / 7.35 / 5.50 / 3.00 as `tau` shrinks; cut 1.507 → 0.507; severed reach 0 |
-| dht | **pass** | 5 UDP peers, RTTs ~92–136 µs, store/get over the wire, XOR-nearest correct, cut falls under node removal (varies with measured RTTs) |
+| dht | **pass** | 5 UDP peers, RTTs ~92–136 µs, store/get over the wire, XOR-nearest correct |
 | policy | **pass** | policy 0/1/2 → weight 10000 / 3333 / 1667, verified by readback |
-| behavioral | **pass** | `SCHED_DEADLINE`, 12 / 9000 pooled = **0.133%** miss rate, CI upper 0.209% vs 1% epsilon |
+| behavioral | **pass** | `SCHED_DEADLINE`, pooled miss rate **0.133%**, CI upper 0.209% vs 1% epsilon |
 | nas | **pass** | measured search: 2 of 6 genomes admissible at `tau_2 = 2 ms` |
-| power | **unmeasured** | no RAPL domain; a VM does not expose it to the guest |
 
-Numbers marked "varies" depend on a live measurement and will differ run to run;
-the deterministic ones (policy weights, `V_t`, the cut under `node_removal`) are
-stable. Re-run the gate to get the current figure rather than trusting this table.
+`verify_full.py --json` produces this table from a live run; the numbers above are
+one such run, not a constant. `power` passing means the refusal was honest, not
+that a watt figure exists.
+
+### What the plane reports when it cannot measure
+
+The distinction the harness enforces:
+
+```
+unprivileged : npc_resident=0, reasons={npc: "Permission denied: /sys/fs/bpf/omarchy-fit"}
+root         : npc_resident=1
+```
+
+Zero with a recorded reason is idle. Zero without one is a failure, and
+`bundle.validate()` rejects it.
 
 ### The behavioural gate is a real deadline task
 
