@@ -85,11 +85,17 @@ class Fabric:
             "backend": config.FABRIC_BACKEND,
             "peers": len(self.measurements),
             "reachable": self.usable_capacity(tau_ns) > 0,
-            "curve": [
-                (p.latency_ns, p.units)
-                for m in self.measurements
-                for p in m.curve.points
-            ][: config.FABRIC_LATENCY_BUCKETS],
+            # Sorted, because V_t(tau) is only meaningful over an ascending
+            # curve and every consumer would otherwise have to remember to sort
+            # the concatenation of per-peer curves itself.
+            "curve": sorted(
+                (
+                    (p.latency_ns, p.units)
+                    for m in self.measurements
+                    for p in m.curve.points
+                ),
+                key=lambda pair: pair[0],
+            )[: config.FABRIC_LATENCY_BUCKETS],
             "usable": self.usable_capacity(tau_ns),
         }
 

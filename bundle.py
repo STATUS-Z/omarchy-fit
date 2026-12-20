@@ -134,6 +134,11 @@ class Bundle:
     fabric: FabricState = field(default_factory=FabricState)
     nas: NASState = field(default_factory=NASState)
 
+    # Why a producer was skipped, keyed by field name. An empty mapping means
+    # every producer ran. This is what makes a silent default detectable: a
+    # field at zero with no reason is a failure, not an absence.
+    plane_reasons: dict[str, str] = field(default_factory=dict)
+
     # ---- validation ------------------------------------------------------
 
     def validate(self) -> list[str]:
@@ -181,6 +186,25 @@ class Bundle:
         # Deadline misses can never exceed the task count.
         if self.deadline.misses > self.deadline.tasks and self.deadline.tasks:
             problems.append("deadline.misses exceeds deadline.tasks")
+
+        # No silent defaults: a field a tick is supposed to populate must not be
+        # left at zero without a recorded reason.
+        #
+        # Only `npc` and `fabric` are tick-produced. `deadline`, `induction`, and
+        # `nas` are produced by gates and searches that deliberately do not run
+        # every tick, so requiring a reason for them here would reject a
+        # perfectly healthy bundle — and, worse, the rejection would be swallowed
+        # by the writer and look like "no bundle" rather than "wrong check".
+        tick_fields = {
+            "npc": self.npc.resident,
+            "fabric": self.fabric.peers,
+        }
+        for name, value in tick_fields.items():
+            if not value and name not in self.plane_reasons:
+                problems.append(
+                    f"{name} is empty with no recorded reason; a silent default "
+                    "is a failure, not an absence"
+                )
 
         # The fabric curve must be monotone in latency, or V_t(tau) is meaningless.
         latencies = [pair[0] for pair in self.fabric.curve]
