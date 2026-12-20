@@ -31,6 +31,43 @@ for m in $MODULES; do
 done
 install -m 0644 "$ROOT/systemd/omarchy-fit.service" /etc/systemd/system/omarchy-fit.service
 install -m 0644 "$ROOT/systemd/omarchy-fit-induction.service" /etc/systemd/system/omarchy-fit-induction.service
+
+# ---- the compositor environment -------------------------------------------
+#
+# `fitd.py` asks `hyprctl activewindow -j` which window is focused. A system unit
+# starts with no session environment, so `hyprctl` fails and the loop returns
+# before writing any model while the unit still reports `active`. The drop-in
+# supplies the instance signature, which changes on every compositor restart.
+#
+# It used to be written by hand and drifted: a stale signature points at a socket
+# that no longer exists, so the daemon looks healthy and observes nothing. Deriving
+# it here is what makes `apply.sh` a re-run rather than a ritual.
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u "${SUDO_USER:-$(id -u)}" 2>/dev/null || echo 1000)}"
+INSTANCE=""
+if [ -d "$RUNTIME_DIR/hypr" ]; then
+  # The directory name *is* the signature. Sorted and last-taken, because a
+  # restarted compositor leaves its predecessor behind for a moment.
+  INSTANCE=$(ls -1 "$RUNTIME_DIR/hypr" 2>/dev/null | tail -1)
+fi
+
+install -d /etc/systemd/system/omarchy-fit.service.d
+if [ -n "$INSTANCE" ]; then
+  cat > /etc/systemd/system/omarchy-fit.service.d/20-hyprland-env.conf <<CONF
+[Service]
+# Written by apply.sh from the live compositor. Re-run apply.sh after a compositor
+# restart: the instance signature changes and a stale one points at a dead socket.
+Environment=HYPRLAND_INSTANCE_SIGNATURE=$INSTANCE
+Environment=XDG_RUNTIME_DIR=$RUNTIME_DIR
+Environment=WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-1}
+CONF
+  echo "compositor drop-in written for instance $INSTANCE"
+else
+  # No compositor running is not an install failure: a headless or freshly booted
+  # machine has no session, and the daemon is designed to run without one. The
+  # existing drop-in, if any, is left alone so a re-run does not erase a good one.
+  echo "note: no compositor instance under $RUNTIME_DIR/hypr; drop-in left unchanged"
+fi
+
 for t in $TOOLS; do
   [ -f "$ROOT/$t" ] && install -m 0755 "$ROOT/$t" "$LIB/$t"
 done

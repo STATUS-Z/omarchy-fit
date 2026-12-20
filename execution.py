@@ -426,6 +426,18 @@ class ExecutionPlane:
             if delta.thermal.get("tau_effective_ns"):
                 tau = int(delta.thermal["tau_effective_ns"])
 
+            # Only record ticks that wrote something. A tick with no control
+            # writes has nothing to replay against, and recording it made 59 of 71
+            # entries unreplayable — which read as a replay failure rate rather
+            # than as an accurate count of idle ticks. The log is evidence, so it
+            # holds only ticks that carry evidence.
+            if not weights:
+                delta.reasons.setdefault(
+                    "replay",
+                    "no control writes this tick; nothing to record or replay",
+                )
+                return
+
             record = replay.Record(
                 tick=self._tick_index,
                 weights={name: int(w) for name, w in weights.items()},
