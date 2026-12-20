@@ -238,6 +238,7 @@ class ExecutionPlane:
         self._tick_energy(delta)
         self._tick_thermal(delta, deadlines, graph)
         self._tick_layers(delta, deadlines)
+        self._tick_negotiation(delta, weights or {})
         self._tick_overhead(delta)
         self._tick_alignment(delta, weights or {})
         self._tick_upgrade(delta)
@@ -319,6 +320,37 @@ class ExecutionPlane:
                 delta.reasons.setdefault("layers", problem)
         except Exception as exc:  # noqa: BLE001
             delta.reasons["layers"] = f"{type(exc).__name__}: {exc}"
+
+    def _tick_negotiation(self, delta: BundleDelta, weights: dict[str, int]) -> None:
+        """Run one negotiation round over the resident NPCs.
+
+        The pressure driving the proposals is the coherent layer's own utilisation,
+        which the layers tick already computed. Using it here is what makes
+        negotiation a response to measured demand rather than to a guess.
+
+        The policies negotiated are recorded but not applied: `policy.py` applies
+        weights from the NPC map's own `policy_id`, so writing a negotiated value
+        back into the map is a separate act. Recording the round without applying
+        it would be dishonest if the row claimed the policy changed, so the row
+        reports accepted/rejected counts and the caller can see that the map is
+        still the source of truth.
+        """
+        if self._npc_map is None:
+            delta.reasons.setdefault("negotiation", "no NPC map; nothing to negotiate")
+            return
+        try:
+            import negotiation
+
+            residents = self._npc_map.all()
+            if not residents:
+                delta.reasons.setdefault("negotiation", "no resident NPCs")
+                return
+
+            pressure = float(delta.layers.get("required", 0.0))
+            result = negotiation.round_for(residents, pressure)
+            delta.negotiation = result.as_dict()
+        except Exception as exc:  # noqa: BLE001
+            delta.reasons["negotiation"] = f"{type(exc).__name__}: {exc}"
 
     def _tick_overhead(self, delta: BundleDelta) -> None:
         """The daemon's share of machine CPU, bounded by `SELF_OVERHEAD_MAX`.

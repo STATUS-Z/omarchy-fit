@@ -234,3 +234,28 @@ def available() -> tuple[bool, str]:
     if reading.ok:
         return True, f"{reading.domain} readable at {reading.microjoules} uJ"
     return False, reading.problem
+
+
+def attribute(work=None, units: dict[str, float] | None = None,
+              cg_root: str = "") -> dict:
+    """Split a package energy delta across class cgroups by usage share.
+
+    This is the per-class half of the power row. `measure()` answers "how many
+    units per joule for this workload"; this answers "which class spent the
+    package's joules", which is a different question and the one the model's
+    `E_c(t)` states.
+
+    The implementation lives in `energy.py` so there is one attribution rather
+    than two that can disagree, and it is re-exported here because a reader
+    looking for power attribution will look in `power.py` first.
+
+    Returns the `energy.Attribution` as a dict, including its reason when the
+    attribution could not be made. A machine without RAPL gets `ok: false` with the
+    interface named, never a zero dressed as a measurement.
+    """
+    import energy
+
+    kwargs = {"units": units}
+    if cg_root:
+        kwargs["cg_root"] = cg_root
+    return energy.measure(work=work, **kwargs).as_dict()

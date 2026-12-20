@@ -116,6 +116,11 @@ def propose_from(policy_id: int, pressure: float, npc_id: int = 0,
     Under latency pressure a class asks for the latency policy; under none it
     asks for throughput. The rule is deliberately simple and monotone: a
     negotiation layer whose proposals cannot be predicted cannot be checked.
+
+    `pressure` is the coherent set's own utilisation — the fraction of one CPU its
+    deadline tasks demand — which is what "under pressure" means here. A value at
+    or above 0.5 is a class that needs latency; at or below 0.1 it has room to
+    trade latency for throughput.
     """
     if pressure >= 0.5:
         target = 0        # latency
@@ -130,6 +135,34 @@ def propose_from(policy_id: int, pressure: float, npc_id: int = 0,
         to_policy=target,
         reason=f"pressure {pressure:.2f}",
     )
+
+
+def round_for(npcs: list[dict], pressure: float,
+              current: dict[int, int] | None = None) -> Negotiation:
+    """Run one negotiation round over the resident NPCs.
+
+    This is the entry point the tick calls. Without it the module could accept and
+    reject proposals but nothing ever proposed, so negotiation would never run in
+    the daemon — the same defect as a pre-staging function nothing invokes.
+
+    Each NPC proposes from its own current policy toward what the measured pressure
+    implies. Proposals that are already satisfied are skipped rather than proposed
+    and accepted, so `accepted` counts real changes.
+    """
+    proposals: list[Proposal] = []
+    state = dict(current or {})
+    for npc in npcs:
+        npc_id = int(npc.get("id", -1))
+        policy_id = int(npc.get("policy_id", policy.DEFAULT_POLICY))
+        state.setdefault(npc_id, policy_id)
+        proposal = propose_from(
+            policy_id, pressure, npc_id=npc_id,
+            class_id=int(npc.get("class_id", 0)),
+        )
+        if proposal.to_policy != proposal.from_policy:
+            proposals.append(proposal)
+
+    return negotiate(proposals, state)
 
 
 def probe() -> dict:

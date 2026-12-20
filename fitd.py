@@ -107,7 +107,20 @@ class Fit:
         if item is None:
             return 0
         cls, predicted = item
-        return self.prestage.warm(cls, predicted, pid)
+        warmed = self.prestage.warm(cls, predicted, pid)
+
+        # Graph-aware pre-staging, alongside the n-gram. The n-gram predicts which
+        # *syscall* comes next; the coupling graph predicts which *process* will
+        # need memory next, which is a different question and the one that matters
+        # when a partner has been sleeping and its pages were reclaimed.
+        #
+        # `partners()` is already sorted by frequency, so the first entry is the
+        # argmax and `warm_partner` takes it without rescanning.
+        partners = self.graph.partners(pid)
+        if partners:
+            warmed += self.prestage.warm_partner(partners)
+
+        return warmed
 
     # ---- observation ------------------------------------------------------
 

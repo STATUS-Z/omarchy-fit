@@ -130,6 +130,15 @@ def check_alignment(report: dict) -> bool:
     cell = state.observe(chaotic)
     gate_after_bad = state.gate()
 
+    # The batch helper, exercised so it cannot rot into dead code. A caller with
+    # one batch and no running state uses this; the daemon does not.
+    batch = ac.classify_tick([lawful, neutral, chaotic])
+    batch_ok = (
+        batch["cells"] == ["LG", "TN", "CE"]
+        and batch["state"]["total"] == 3
+        and batch["state"]["gate"] is False
+    )
+
     distribution = state.distribution()
     ok = (
         gate_after_clean
@@ -137,6 +146,7 @@ def check_alignment(report: dict) -> bool:
         and cell == "CE"
         and distribution.get("CE", 0) > 0
         and abs(sum(distribution.values()) - 1.0) < 1e-9
+        and batch_ok
     )
 
     report["alignment"] = {
@@ -148,6 +158,7 @@ def check_alignment(report: dict) -> bool:
         "chaotic_evil": state.chaotic_evil,
         "total": state.total,
         "cells": list(ac.CELLS),
+        "batch_helper": batch_ok,
     }
     return ok
 
@@ -382,6 +393,21 @@ def check_deadline_inheritance(report: dict) -> bool:
     )
 
     ok = arithmetic_ok and no_loosen and thermal_honest
+
+    # The batch helper, exercised so it cannot rot into dead code. It composes the
+    # thermal read and the inheritance in one call; the daemon calls the two halves
+    # separately because it already has the graph.
+    combined = deadline_inheritance.effective(
+        config.T2_NS, graph=graph, deadlines={10: 2_000_000}
+    )
+    helper_ok = (
+        combined["tau_effective_ns"] == scaled
+        and "inheritance" in combined
+        and combined["inheritance"]["hop_ns"] == hop
+    )
+
+    ok = ok and helper_ok
+
     report["deadline_inheritance"] = {
         "ok": ok,
         "hop_ns": hop,
@@ -393,6 +419,7 @@ def check_deadline_inheritance(report: dict) -> bool:
         "tau_ns": config.T2_NS,
         "tau_effective_ns": scaled,
         "thermal_honest": thermal_honest,
+        "batch_helper": helper_ok,
     }
     return ok
 
@@ -451,12 +478,46 @@ def check_negotiation(report: dict) -> bool:
 
     round_one = negotiation.negotiate([inside, outside, illegal_state])
 
+    # The daemon's entry point: a round driven by measured pressure. Without this
+    # the module could accept and reject but nothing ever proposed, so negotiation
+    # would never run in the daemon at all.
+    npcs = [
+        {"id": 1, "policy_id": 1, "class_id": 0},
+        {"id": 2, "policy_id": 2, "class_id": 0},
+    ]
+    pressured = negotiation.round_for(npcs, pressure=0.8)
+    relaxed = negotiation.round_for(npcs, pressure=0.02)
+    satisfied = negotiation.round_for(
+        [{"id": 3, "policy_id": 0, "class_id": 0}], pressure=0.9
+    )
+
+    # Under pressure both NPCs should move toward latency (policy 0).
+    pressured_ok = (
+        len(pressured.accepted) == 2
+        and all(p.to_policy == 0 for p in pressured.accepted)
+    )
+    # With no pressure the one NPC that is not already at throughput moves to it;
+    # the other is already there, so it proposes nothing rather than proposing and
+    # accepting a no-op.
+    relaxed_ok = (
+        len(relaxed.accepted) == 1
+        and relaxed.accepted[0].to_policy == 2
+        and not relaxed.rejected
+        and relaxed.policy.get(2) == 2
+    )
+    # An NPC already at the target proposes nothing rather than proposing and
+    # accepting a no-op, so `accepted` counts real changes.
+    satisfied_ok = not satisfied.accepted and not satisfied.rejected
+
     ok = (
         len(round_one.accepted) == 1
         and len(round_one.rejected) == 2
         and round_one.policy.get(1) == 0
         and 2 not in round_one.policy
         and 3 not in round_one.policy
+        and pressured_ok
+        and relaxed_ok
+        and satisfied_ok
     )
 
     report["negotiation"] = {
@@ -466,6 +527,10 @@ def check_negotiation(report: dict) -> bool:
         "rejected": len(round_one.rejected),
         "policies": {str(k): v for k, v in round_one.policy.items()},
         "reasons": round_one.reasons[:3],
+        "round_for_pressured": pressured.as_dict(),
+        "round_for_relaxed": relaxed.as_dict(),
+        "round_for_satisfied": satisfied.as_dict(),
+        "entry_point_ok": pressured_ok and relaxed_ok and satisfied_ok,
     }
     return ok
 
@@ -740,6 +805,93 @@ def check_lean_identity(report: dict) -> bool:
         "tail": out.splitlines()[-3:] if out else [],
     }
     return code == 0
+
+
+def check_wiring(report: dict) -> bool:
+    """Every composition-layer function is reachable from the running code.
+
+    This check exists because two modules in this repository shipped with
+    functions that nothing called. `prestage.warm_partner` was defined, documented,
+    and never invoked, so the graph-aware pre-staging the README described did not
+    happen; `power.attribute` did not exist at all while the model claimed
+    per-cgroup attribution. Both passed every gate, because a gate checks behaviour
+    and an uncalled function has none.
+
+    The check is a source scan rather than an import: a function that is defined
+    and never referenced outside its own definition is dead, regardless of whether
+    it imports cleanly.
+    """
+    import pathlib
+    import re
+
+    root = pathlib.Path(ROOT)
+    # The modules whose functions are supposed to be live in the tick or the gate.
+    wired = (
+        "alignment_classifier", "energy", "differential", "adversarial_induction",
+        "failure_modes", "deadline_inheritance", "scheduling_layers",
+        "negotiation", "replay", "self_overhead", "discovery", "upgrade",
+        "upgrade_state", "prestage", "power",
+    )
+    # Entry points that are legitimately called by the harness or by an operator
+    # rather than by the daemon, so "no caller in the tree" is not a defect.
+    #
+    # `classify_tick` and `effective` are batch helpers: the daemon classifies
+    # incrementally through a running `AlignmentState` and reads thermal and
+    # inherited deadlines separately, so these exist for a caller that has one
+    # batch and no running state — which is what the harness and a replay do. They
+    # are asserted live by `check_alignment` and `check_deadline_inheritance`, so
+    # they are not dead, but nothing in the tick path calls them.
+    allowed_uncalled = {
+        ("adversarial_induction", "search"),   # gate mode only
+        ("energy", "attribute"),               # called via power.attribute
+        ("replay", "replay_all"),              # harness
+        ("upgrade_state", "restore"),          # watchdog
+        ("alignment_classifier", "classify_tick"),   # batch helper, asserted by the gate
+        ("deadline_inheritance", "effective"),       # batch helper, asserted by the gate
+    }
+
+    sources = {}
+    for path in root.glob("*.py"):
+        try:
+            sources[path.stem] = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+
+    # Every reference to a name anywhere except its own definition line.
+    dead: list[str] = []
+    for module in wired:
+        text = sources.get(module)
+        if text is None:
+            continue
+        for match in re.finditer(r"^def ([a-z_][a-z0-9_]*)\(", text, re.MULTILINE):
+            name = match.group(1)
+            if name.startswith("_") or name in ("main",):
+                continue
+            if (module, name) in allowed_uncalled:
+                continue
+            # A reference is the name used with `module.` or called bare, in any
+            # file including this one, beyond the definition itself.
+            pattern = re.compile(
+                rf"(?:{module}\s*\.\s*{name}\b|\b{name}\s*\()"
+            )
+            hits = 0
+            for other, body in sources.items():
+                for line_no, line in enumerate(body.splitlines(), 1):
+                    if pattern.search(line):
+                        # Ignore the definition line itself.
+                        if other == module and line.lstrip().startswith(f"def {name}("):
+                            continue
+                        hits += 1
+            if hits == 0:
+                dead.append(f"{module}.{name}")
+
+    report["wiring"] = {
+        "ok": not dead,
+        "modules_scanned": len(wired),
+        "dead_functions": dead,
+        "allowed_uncalled": [f"{m}.{n}" for m, n in sorted(allowed_uncalled)],
+    }
+    return not dead
 
 
 def check_bundle(report: dict) -> bool:
@@ -1613,6 +1765,8 @@ def main() -> int:
         ("power_baremetal", lambda: check_power_baremetal(report)),
         ("vpower", lambda: check_vpower(report)),
         ("power", lambda: check_power(report)),
+        # Wiring: a function nothing calls is dead code that passes every gate.
+        ("wiring", lambda: check_wiring(report)),
         # The composition layer.
         ("alignment", lambda: check_alignment(report)),
         ("energy_attribution", lambda: check_energy_attribution(report)),

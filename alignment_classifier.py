@@ -144,7 +144,13 @@ class AlignmentState:
 
 
 def classify_tick(decisions: list, state: AlignmentState | None = None) -> dict:
-    """Classify one tick's decisions and return the state after it."""
+    """Classify one tick's decisions and return the state after it.
+
+    The tick path classifies incrementally — `AlignmentState` accumulates across
+    ticks, so `execution.py` calls `observe()` per decision rather than rebuilding
+    a state from scratch. This helper exists for a caller that has one batch and no
+    running state, which is what a test or a replay does.
+    """
     state = state or AlignmentState()
     cells = [state.observe(d) for d in decisions]
     return {"cells": cells, "state": state.as_dict()}
