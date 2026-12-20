@@ -281,6 +281,17 @@ def main() -> int:
             )
 
     report["results"] = {k: v for k, v in results.items()}
+
+    # Every check writes its detail to a top-level key named after itself. Those
+    # keys are the evidence, so they must reach the emitted document — a harness
+    # that reports pass/fail and discards the numbers is the exact failure it
+    # exists to prevent.
+    report["rows"] = {
+        name: report.pop(name)
+        for name in list(report.keys())
+        if name not in ("version", "rows", "results", "ok")
+    }
+
     # A skipped check is neither a pass nor a failure.
     report["ok"] = all(v for v in results.values() if v is not None)
 
