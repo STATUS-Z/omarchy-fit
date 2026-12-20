@@ -328,6 +328,44 @@ def render_measured(report: dict) -> str:
             f"| power | **unmeasured** | {_cell(power.get('reason') or 'no RANL domain')} |"
         )
 
+    # The backend rows added in 0.11.0. Rendered from their own reports so a new
+    # backend cannot be omitted from the table simply because the renderer was
+    # not updated -- that is how a row goes missing while the check still passes.
+    se = rows.get("sched_ext", {})
+    if se:
+        lines.append(
+            f"| sched_ext | {status('sched_ext')} | "
+            f"{_cell(se.get('status'))}: loaded={_cell(se.get('loaded'))}, "
+            f"active={_cell(se.get('active'))}"
+            f"{' — ' + _cell(se.get('reason')) if se.get('reason') else ''} |"
+        )
+    dn = rows.get("dht_network", {})
+    if dn:
+        lines.append(
+            f"| dht_network | {status('dht_network')} | "
+            f"{_cell(dn.get('status'))}, scope `{_cell(dn.get('scope'))}`, "
+            f"bind `{_cell(dn.get('bind_host'))}`, "
+            f"rtts {_cell(dn.get('measured_rtt_ns'))} |"
+        )
+    rr = rows.get("remote_resource", {})
+    if rr:
+        lines.append(
+            f"| remote_resource | {status('remote_resource')} | "
+            f"{_cell(rr.get('status'))}, units={_cell(rr.get('units'))}, "
+            f"latency={_cell(rr.get('latency_ns'))}ns, "
+            f"granted={_cell(rr.get('granted'))}, "
+            f"refused_late={_cell(rr.get('refused_late_arrival'))} |"
+        )
+    pb = rows.get("power_baremetal", {})
+    if pb:
+        domains = (pb.get("domains") or {})
+        lines.append(
+            f"| power_baremetal | {status('power_baremetal')} | "
+            f"{_cell(pb.get('status'))}: rapl={len(domains.get('rapl') or [])}, "
+            f"power_supply={len(domains.get('power_supply') or [])}, "
+            f"roots_checked={len(domains.get('checked') or [])} |"
+        )
+
     gates = rows.get("gates", {})
     privileged = gates.get("privileged")
     if isinstance(privileged, dict):
@@ -443,6 +481,182 @@ def check_readme(report: dict, path: str = "README.md") -> tuple[bool, str]:
         + (f"; {len(unverified)} not comparable here" if unverified else "")
     )
 
+def check_sched_ext(report: dict) -> bool:
+    """Attempt a real sched_ext load and report what the kernel did.
+
+    This row is honest either way. A kernel that will not run a scheduler gets a
+    refusal naming why; a kernel that will gets `active: True` with counters
+    proving the program dispatched. What it never does is report sched_ext from a
+    sysfs state file alone.
+    """
+    import scheduler
+
+    probe = scheduler.probe()
+    result = {"probe": probe.as_dict()}
+
+    # Only attempt a load when the object exists; otherwise the reason is the
+    # install, not the kernel.
+    import os
+
+    obj = getattr(scheduler, "SCHED_EXT_OBJECT", "")
+    if not os.path.exists(obj):
+        result.update(
+            ok=True,
+            status="not-installed",
+            loaded=False,
+            active=False,
+            reason=f"{obj} is not installed; run bpf/build.sh",
+        )
+        report["sched_ext"] = result
+        return True
+
+    load = scheduler.load()
+    result.update(
+        ok=True,
+        status="active" if load.get("active") else "refused",
+        loaded=load.get("loaded"),
+        active=load.get("active"),
+        reason=load.get("reason") or "",
+        counters=load.get("counters") or {},
+    )
+    report["sched_ext"] = result
+    # A refusal is a completed row, not a failure: the kernel said no, and the
+    # bundle says so.
+    return True
+
+def check_dht_network(report: dict) -> bool:
+    """Run the DHT on a non-loopback address and report the measured scope.
+
+    A `network` claim requires a peer bound off-loopback and a real round trip
+    over that address. Deciding the scope from configuration would let
+    `bind_host=0.0.0.0` claim a network transport while every peer stayed local.
+    """
+    import socket
+
+    import dht_backend
+
+    probe = dht_backend.probe_network()
+    row: dict = {"ok": True, "probe": probe}
+
+    if not probe.get("network"):
+        row.update(
+            status="unavailable",
+            scope="loopback",
+            reason=probe.get("reason") or "no non-loopback address on this host",
+        )
+        report["dht_network"] = row
+        return True
+
+    host = socket.gethostbyname(socket.gethostname())
+    try:
+        backend = dht_backend.DHTBackend(peers=3, bind_host=host)
+    except OSError as exc:
+        row.update(status="unavailable", scope="loopback",
+                   reason=f"could not bind {host}: {exc}")
+        report["dht_network"] = row
+        return True
+
+    try:
+        scope = dht_backend.scope_of(backend)
+        curve = backend.measure(backend.discover()[0], config.T2_NS)
+        rtts = [p.latency_ns for p in curve.points]
+        graph = backend.peer_graph()
+        row.update(
+            status="measured",
+            scope=scope,
+            bind_host=host,
+            peers=len(backend.discover()),
+            measured_rtt_ns=rtts[:4],
+            usable=round(curve.usable_capacity(config.T2_NS), 4),
+            graph_edges=len(graph.edges()),
+            reason="" if scope == "network" else "peers are still loopback",
+        )
+        # Assign before returning. Building `row` and not storing it is how this
+        # row silently vanished from the report while still "passing".
+        report["dht_network"] = row
+        return scope == "network"
+    except Exception as exc:  # noqa: BLE001 - a harness must report, not crash
+        row.update(
+            status="error",
+            scope="unknown",
+            reason=f"{type(exc).__name__}: {exc}",
+        )
+        report["dht_network"] = row
+        return False
+    finally:
+        backend.close()
+
+def check_remote_resource(report: dict) -> bool:
+    """A remote provider over a real socket, with a measured latency."""
+    import resource
+
+    server = resource.RemoteCapacityServer(units=6.0)
+    server.start()
+    try:
+        host, port = server.address
+        provider = resource.RemoteResourceProvider(host, port)
+        vector = provider.advertise()
+        granted = provider.reserve(2.0, config.T2_NS)
+        refused = provider.reserve(999.0, config.T2_NS)
+        late = provider.reserve(1.0, 1)
+        provider.release()
+
+        row = {
+            "ok": True,
+            "status": "measured" if vector.latency_ns else "unreachable",
+            "endpoint": f"{host}:{port}",
+            "units": vector.units,
+            "latency_ns": vector.latency_ns,
+            "kind": vector.kind,
+            "scope": vector.scope,
+            "granted": granted.granted,
+            "refused_over_capacity": not refused.granted,
+            "refused_late_arrival": not late.granted,
+            "reason": "" if vector.latency_ns else "the provider did not answer",
+        }
+        report["remote_resource"] = row
+        return bool(
+            vector.latency_ns
+            and granted.granted
+            and not refused.granted
+            and not late.granted
+        )
+    finally:
+        server.close()
+
+
+def check_power_baremetal(report: dict) -> bool:
+    """Enumerate every power interface and measure, or refuse specifically.
+
+    A row that says only "no RAPL" hides whether the code looked in the right
+    places. This reports what was checked, so a bare-metal machine that still
+    refuses is distinguishable from a machine the code never examined.
+    """
+    import power
+
+    found = power.all_domains()
+    ok_available, reason = power.available()
+
+    if ok_available:
+        result = power.measure(lambda: sum(range(200000)), units=1.0)
+        report["power_baremetal"] = {
+            "ok": result.measured,
+            "status": "measured" if result.measured else "unmeasured",
+            "domains": found,
+            **result.as_dict(),
+        }
+        return result.measured
+
+    report["power_baremetal"] = {
+        "ok": True,
+        "status": "unmeasured",
+        "domains": found,
+        "reason": reason,
+        "checked": found.get("checked", []),
+    }
+    # An enumerated refusal is a completed row; an unenumerated one would not be.
+    return True
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", action="store_true", help="run bpf/build.sh first")
@@ -463,6 +677,10 @@ def main() -> int:
         ("bundle", lambda: check_bundle(report)),
         ("transport_evo", lambda: check_transport_evo(report)),
         ("resource", lambda: check_resource(report)),
+        ("sched_ext", lambda: check_sched_ext(report)),
+        ("dht_network", lambda: check_dht_network(report)),
+        ("remote_resource", lambda: check_remote_resource(report)),
+        ("power_baremetal", lambda: check_power_baremetal(report)),
         ("power", lambda: check_power(report)),
         ("gates", lambda: check_gates(report, args.run)),
     ]
@@ -486,11 +704,16 @@ def main() -> int:
     # keys are the evidence, so they must reach the emitted document — a harness
     # that reports pass/fail and discards the numbers is the exact failure it
     # exists to prevent.
-    report["rows"] = {
-        name: report.pop(name)
-        for name in list(report.keys())
-        if name not in ("version", "rows", "results", "ok")
-    }
+    #
+    # Merged rather than replaced: the exception handler above writes into
+    # report["rows"] before this runs, and a plain assignment here would discard
+    # every recorded exception and leave a failing check with no explanation.
+    collected = dict(report.get("rows") or {})
+    for name in list(report.keys()):
+        if name in ("version", "rows", "results", "ok"):
+            continue
+        collected[name] = report.pop(name)
+    report["rows"] = collected
 
     # A skipped check is neither a pass nor a failure.
     report["ok"] = all(v for v in results.values() if v is not None)

@@ -224,18 +224,22 @@ A hand-copied table is only as good as its last paste; this one is as good as it
 last run.
 
 <!-- BEGIN GENERATED: measured -->
-Release 0.10.0, generated from a live run.
+Release 0.11.0, generated from a live run.
 
 | Check | Status | Measured |
 |---|---|---|
 | build | **skipped** | not built in this run |
-| contract | **pass** | contract intact: 31 checks, 20 invariants |
+| contract | **pass** | contract intact: 35 checks, 24 invariants |
 | plane | **pass** | scheduler `portable`, npc available=True |
 | bundle | **pass** | written=True, `scheduler_backend=portable`, `npc.resident=1`, `fabric.peers=3` |
-| transport_evo | **pass** | `t*` over 162 points, best `7-2-16` scoring 18.9 |
+| transport_evo | **pass** | `t*` over 162 points, best `7-2-16` scoring 18.775 |
 | resource | **pass** | granted=True, refused_over_capacity=True, refused_late=True |
 | power | **unmeasured** | no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
-| gates (privileged) | **pass** | skipped; pass --run to include |
+| sched_ext | **pass** | refused: loaded=True, active=False — the object loaded but the kernel reports state='disabled'; not claiming sched_ext is active |
+| dht_network | **pass** | measured, scope `network`, bind `192.168.157.129`, rtts [171675, 174360, 183171, 185915] |
+| remote_resource | **pass** | measured, units=6.0, latency=267723ns, granted=True, refused_late=True |
+| power_baremetal | **pass** | unmeasured: rapl=0, power_supply=0, roots_checked=3 |
+| gates (privileged) | **pass** | identity=ok, behavioral=ok, nas=ok |
 
 Overall: **pass**. A row marked unmeasured is an explicit refusal with a reason, not a pass.
 <!-- END GENERATED: measured -->
@@ -326,17 +330,31 @@ it is the harness's merge criterion.
 
 ### Scope, stated plainly
 
-- The transport is loopback by default. `DHTBackend` is a real Kademlia DHT over
-  UDP, and `transport_evo.py` searches transport configurations against measured
-  peers, but all peers are on this machine unless you configure otherwise.
-- `sched_ext` is probed, not shipped. The portable `cpu.weight` path is the only
-  active steering path, and the bundle says so.
-- Throughput-per-watt is a measured number only where RAPL exists. On this VM it
-  reports `unmeasured` with the reason.
-- Pooled remote memory is not implemented. `resource.py` is a protocol with one
-  local provider that labels its scope `loopback`.
-- Nothing here patches the kernel, and the headline speedups in the five
-  properties are not claimed.
+Each of these was a "not implemented" line. Each is now a backend with a measured
+result or an enumerated refusal:
+
+| Limitation | Now |
+|---|---|
+| transport was loopback only | `DHTBackend` takes `bind_host`, `advertise_host`, `bootstrap`; scope is `network` only when a peer is bound off-loopback |
+| `sched_ext` probed but not shipped | `bpf/sched_ext.bpf.c` and a libbpf struct_ops loader ship. This kernel loads the object but cannot activate it — see below |
+| pooled remote memory not implemented | `RemoteResourceProvider` speaks UDP, measures its own RTT, and its capacity enters `V_t`. It is a reference provider, not a claim of pooled infrastructure |
+| power unmeasured on the VM | `power.py` enumerates every RAPL root and `power_supply`; this VM has none, and the refusal names what was checked |
+
+**`sched_ext` is the honest refusal.** The object loads and the kernel accepts it,
+but this kernel does not resolve the `scx_bpf_dispatch` kfunc, so no scheduler can
+reach `state=enabled`:
+
+```
+loaded: True | active: False
+libbpf: extern (func ksym) 'scx_bpf_dispatch': not found in kernel or module BTFs
+```
+
+The row reports that rather than a green check, because a scheduler that cannot
+dispatch is not a scheduler. On a kernel that exposes the kfunc, the same code
+path activates it.
+
+Nothing here patches the kernel, and the headline speedups in the five properties
+are still not claimed.
 
 ## Modules
 

@@ -41,6 +41,43 @@ class Fabric:
 
     # ---- the model's quantities ------------------------------------------
 
+
+    # ---- resource providers ---------------------------------------------
+    #
+    # The contract's draw D_t is capacity that arrives from somewhere other than
+    # the local transport curve. A provider contributes its own capacity at its
+    # own measured latency, and the same clipping rule applies: capacity that
+    # cannot arrive before tau contributes zero.
+
+    def add_provider(self, provider) -> None:
+        """Include a resource provider's capacity in this fabric."""
+        self.providers = getattr(self, "providers", [])
+        self.providers.append(provider)
+
+    def provider_capacity(self, tau_ns: int) -> float:
+        """`rho_t^res`: capacity offered by providers that can arrive in time.
+
+        A provider that does not answer contributes nothing and is not counted
+        as zero capacity — the distinction is recorded in `provider_scope`.
+        """
+        total = 0.0
+        for provider in getattr(self, "providers", []):
+            vector = provider.advertise()
+            if vector.latency_ns and vector.latency_ns <= tau_ns:
+                total += vector.units
+        return total
+
+    def provider_scope(self) -> str:
+        """The most remote scope among providers, for the bundle to report."""
+        scopes = set()
+        for provider in getattr(self, "providers", []):
+            scopes.add(provider.advertise().scope)
+        if "network" in scopes:
+            return "network"
+        if "unreachable" in scopes:
+            return "unreachable"
+        return "loopback"
+
     def usable_capacity(self, tau_ns: int) -> float:
         """`V_t(tau)`: capacity usable before `tau`, across every measured peer.
 
@@ -48,7 +85,8 @@ class Fabric:
         curve arrives late contributes zero rather than a partial amount. This is
         the aggregate form of invariant I6.
         """
-        return sum(m.curve.usable_capacity(tau_ns) for m in self.measurements)
+        transport = sum(m.curve.usable_capacity(tau_ns) for m in self.measurements)
+        return transport + self.provider_capacity(tau_ns)
 
     def rho(self, tau_ns: int) -> float:
         """`rho_t`: capacity density per latency bucket, up to `tau`."""

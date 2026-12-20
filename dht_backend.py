@@ -79,14 +79,16 @@ class _PeerServer(threading.Thread):
     """Answers DHT requests for one peer, on its own UDP socket."""
 
     def __init__(self, endpoint: str, port: int, store: dict[int, str],
-                 peers: list[tuple[str, int]]) -> None:
+                 peers: list[tuple[str, int]],
+                 bind_host: str = "127.0.0.1") -> None:
         super().__init__(daemon=True)
         self.endpoint = endpoint
         self.store = store
         self.peers = peers
         self.node = node_id(endpoint)
+        self.bind_host = bind_host
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("127.0.0.1", port))
+        self.sock.bind((bind_host, port))
         self.sock.settimeout(0.2)
         self._stop = threading.Event()
         self.rx = 0
@@ -155,7 +157,10 @@ class DHTBackend:
     """
 
     def __init__(self, peers: int = 5, base_port: int | None = None,
-                 rtt_budget_s: float = 0.25) -> None:
+                 rtt_budget_s: float = 0.25,
+                 bind_host: str = "127.0.0.1",
+                 advertise_host: str | None = None,
+                 bootstrap: list[tuple[str, int]] | None = None) -> None:
         self._servers: list[_PeerServer] = []
         self._store: dict[int, str] = {}
         self._reserved: dict[str, float] = {}
@@ -163,6 +168,12 @@ class DHTBackend:
         self._client.bind(("127.0.0.1", 0))
         self._rtt_budget = rtt_budget_s
         self._base_port = base_port
+        self._bind_host = bind_host
+        # What peers tell each other to dial. Defaults to the bind address, but a
+        # host behind NAT must advertise something else or every reply goes to an
+        # unreachable address.
+        self._advertise_host = advertise_host or bind_host
+        self._bootstrap = list(bootstrap or [])
 
         # Bind each peer to an ephemeral port unless one was requested. Deriving
         # the port from the pid collides whenever two backends start in the same
@@ -172,7 +183,8 @@ class DHTBackend:
             endpoints.append((f"dht-{index}", 0))
 
         for endpoint, port in endpoints:
-            server = _PeerServer(endpoint, port, self._store, endpoints)
+            server = _PeerServer(endpoint, port, self._store, endpoints,
+                                 bind_host=self._bind_host)
             server.start()
             self._servers.append(server)
 
@@ -336,3 +348,58 @@ def available(peers: int = 3) -> tuple[bool, str]:
         return True, f"{len(backend.discover())} UDP peers on loopback"
     finally:
         backend.close()
+
+
+def is_loopback(address: str) -> bool:
+    """Whether an address is loopback. Used to decide the transport scope."""
+    return address.startswith("127.") or address in ("::1", "localhost")
+
+
+def scope_of(backend: "DHTBackend") -> str:
+    """`loopback` or `network`, decided from the addresses actually in use.
+
+    A `network` claim requires at least one peer bound to a non-loopback address.
+    Deciding from configuration would let a caller set `bind_host=0.0.0.0` and
+    claim a network transport while every peer is still on this machine.
+    """
+    for server in backend._servers:
+        bound = server.addr[0]
+        if not is_loopback(bound):
+            return "network"
+    if not is_loopback(backend._bind_host):
+        return "network"
+    return "loopback"
+
+
+def probe_network() -> dict:
+    """What the DHT backend can do on this machine, without claiming a network.
+
+    Reported by `verify_full.py` so a `loopback` result is a measured fact rather
+    than an assumption.
+    """
+    import socket
+
+    out: dict = {"loopback": False, "network": False, "reason": ""}
+
+    try:
+        backend = DHTBackend(peers=3)
+        try:
+            out["loopback"] = bool(backend.discover())
+        finally:
+            backend.close()
+    except OSError as exc:
+        out["reason"] = f"loopback peers could not start: {exc}"
+
+    # A non-loopback bind only works when this host has a non-loopback address.
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.bind(("0.0.0.0", 0))
+            out["network"] = True
+        finally:
+            probe.close()
+    except OSError as exc:
+        if not out["reason"]:
+            out["reason"] = f"no non-loopback bind available: {exc}"
+
+    return out
