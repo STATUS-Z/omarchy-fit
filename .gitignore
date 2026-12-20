@@ -3,3 +3,4 @@ __pycache__/
 bpf/include/vmlinux.h
 *.o
 bpf/npc.o
+monitor/target/

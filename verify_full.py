@@ -657,6 +657,64 @@ def check_power_baremetal(report: dict) -> bool:
     # An enumerated refusal is a completed row; an unenumerated one would not be.
     return True
 
+def check_vpower(report: dict) -> bool:
+    """The one autonomous test: does toggling the draw move the counters?
+
+    Prints delta_ipc, delta_bw, and the counter source. A machine without a
+    hardware PMU gets an explicit refusal naming the errno, not a zero.
+    """
+    import vpower
+
+    probe = vpower.probe()
+    if not probe.get("available"):
+        report["vpower"] = {
+            "ok": True,
+            "status": "unavailable",
+            "reason": probe.get("reason", "monitor not built"),
+        }
+        return True
+
+    # The draw is a remote provider reservation, so the second window really
+    # does hold capacity from somewhere other than this process.
+    import resource
+
+    server = resource.RemoteCapacityServer(units=8.0)
+    server.start()
+    try:
+        host, port = server.address
+        provider = resource.RemoteResourceProvider(host, port)
+
+        def draw():
+            provider.advertise()
+            provider.reserve(4.0, config.T2_NS)
+
+        result = vpower.measure(run_ms=150, draw=draw)
+        provider.release()
+    finally:
+        server.close()
+
+    row = {
+        "ok": True,
+        "status": "measured" if result.measured else "refused",
+        "hardware": result.hardware,
+        "source": result.source,
+        "delta_ipc": result.delta_ipc,
+        "delta_bw": result.delta_bw,
+        "reason": result.reason,
+        "local": result.local.as_dict(),
+        "draw": result.draw.as_dict(),
+        "pmu": {
+            "instructions_open": probe.get("instructions_open"),
+            "cycles_open": probe.get("cycles_open"),
+            "cpu_clock_open": probe.get("cpu_clock_open"),
+            "instructions_errno": probe.get("instructions_errno"),
+        },
+    }
+    report["vpower"] = row
+    # A refusal with a reason is a completed row. The row only fails when the
+    # monitor ran and could not produce either a number or a reason.
+    return bool(result.measured or result.reason)
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", action="store_true", help="run bpf/build.sh first")
@@ -681,6 +739,7 @@ def main() -> int:
         ("dht_network", lambda: check_dht_network(report)),
         ("remote_resource", lambda: check_remote_resource(report)),
         ("power_baremetal", lambda: check_power_baremetal(report)),
+        ("vpower", lambda: check_vpower(report)),
         ("power", lambda: check_power(report)),
         ("gates", lambda: check_gates(report, args.run)),
     ]

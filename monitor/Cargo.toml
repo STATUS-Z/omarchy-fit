@@ -1,0 +1,15 @@
+[package]
+name = "vpower"
+version = "0.1.0"
+edition = "2021"
+
+# No dependencies on purpose: crates.io is unreachable in the target environment
+# and the local registry has no pyo3, so a PyO3 extension cannot be built here.
+# This binary talks to perf_event_open through libc's syscall(2) directly.
+[[bin]]
+name = "vpower"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+strip = true
