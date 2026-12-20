@@ -5,8 +5,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 LIB=/usr/local/lib/omarchy-fit
 STATE=/var/lib/omarchy-fit
-MODULES="config.py sigs.py cgraph.py taxonomy.py polytope.py hierarchy.py prestage.py trfeed.py fitd.py bundle.py deadline.py induction.py npc.py scheduler.py transport.py fabric.py reach.py nas.py unawareness.py"
-TOOLS="verify.py verify_delta.py verify_behavior.py verify_all.py"
+MODULES="config.py sigs.py cgraph.py taxonomy.py polytope.py hierarchy.py prestage.py trfeed.py fitd.py bundle.py deadline.py induction.py npc.py scheduler.py transport.py fabric.py reach.py nas.py unawareness.py execution.py transport_evo.py resource.py"
+TOOLS="verify.py verify_delta.py verify_behavior.py verify_all.py verify_full.py"
 
 install -d "$LIB" "$STATE" /etc/omarchy-fit
 for m in $MODULES; do

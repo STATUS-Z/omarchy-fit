@@ -158,3 +158,32 @@ invariants:
     gate: contract
     status: active
     symbol: power.measure
+
+  - id: I18-plane-is-resident
+    statement: >
+      The execution plane runs inside the daemon. One tick writes a bundle whose
+      scheduler_backend, npc, and fabric fields carry measured values, and every
+      field that could not be produced carries a reason. A field left at zero
+      with no reason is a failure.
+    gate: contract
+    status: active
+    symbol: execution.ExecutionPlane
+
+  - id: I19-transport-arch-is-searched
+    statement: >
+      The transport architecture t* is searched, not assumed: a bounded genome is
+      evaluated against measured peers and scored by V_t(tau_2) under the hard
+      predicate reach_t = 1. A configuration that cannot reach is inadmissible,
+      not a lower score.
+    gate: transport
+    status: active
+    symbol: transport_evo.search
+
+  - id: I20-resource-is-a-protocol
+    statement: >
+      Capacity comes from a ResourceProvider protocol. Only a local provider is
+      implemented, and it labels its scope as loopback. Pooled remote memory is
+      not claimed.
+    gate: contract
+    status: active
+    symbol: resource.ResourceProvider

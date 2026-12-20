@@ -26,6 +26,7 @@ import time
 import bundle
 import cgraph
 import config
+import execution
 import hierarchy
 import polytope
 import prestage
@@ -42,6 +43,11 @@ class Fit:
         self.hier = hierarchy.Hierarchy()
         self.prestage = prestage.Prestage()
         self.predictor = sigs.Predictor()
+        # The execution plane. Constructed once; a failure to open one of its
+        # producers is recorded in the delta rather than crashing the daemon.
+        self.plane = execution.ExecutionPlane()
+        self.plane.start()
+        self.delta = None
         self.mixes = {}            # pid -> sigs.Mix
         self.class_of = {}         # pid -> class signature
         self.observed_at = {}      # pid -> mix.total at last observation
@@ -258,6 +264,16 @@ class Fit:
 
     # ---- the loop ---------------------------------------------------------
 
+
+    def tick_plane(self, weights):
+        """Run the plane's bounded work, recording any fault rather than hiding it."""
+        try:
+            self.delta = self.plane.tick(weights)
+        except Exception as exc:  # noqa: BLE001 - a plane fault must not stop scheduling
+            self.delta = execution.BundleDelta(
+                reasons={"plane": f"{type(exc).__name__}: {exc}"}
+            )
+
     def tick(self):
         self.ticks += 1
         now = time.time()
@@ -272,7 +288,19 @@ class Fit:
         pid = self.foreground_pid()
         self.foreground = pid
         name = self.proc_name(pid) if pid else None
+
+        # The execution plane does not depend on a focused window. Running it
+        # before the early return is what makes bundle.json a full-delta document
+        # even when nothing is focused, which is the normal state on a headless
+        # or freshly booted machine.
+        self.tick_plane({})
+
         if not pid:
+            # Nothing is focused, so there is no class to classify, but the plane
+            # still measured. Write the bundle: a daemon that only writes when a
+            # window is focused reports nothing on a headless machine, and the
+            # execution-plane fields would look absent rather than idle.
+            self.save(None, None, 0.0, 0.0, 0)
             return
 
         mix = self.mixes.setdefault(pid, sigs.Mix())
@@ -309,6 +337,9 @@ class Fit:
         weights = self.poly.weights(demand)
         for group_name, weight in weights.items():
             self.write_value(f"{config.CG_ROOT}/{group_name}/cpu.weight", weight)
+
+        # The plane's per-tick work, now with the real class weights.
+        self.tick_plane(weights)
         for group_name in self.cgroup_of.values():
             if group_name not in weights:
                 self.write_value(f"{config.CG_ROOT}/{group_name}/cpu.weight",
@@ -382,6 +413,20 @@ class Fit:
                     ceiling=model["ceiling"],
                     counters=model["counters"],
                     feed=model["feed"],
+                    # The execution plane's measured state. Without these the
+                    # bundle is a projection of the old model and a reader cannot
+                    # tell a working plane from an absent one.
+                    scheduler_backend=(
+                        self.delta.scheduler_backend if self.delta else "portable"
+                    ),
+                    npc=self.delta.npc if self.delta else bundle.NPCState(),
+                    deadline=self.delta.deadline if self.delta else bundle.DeadlineState(),
+                    induction=self.delta.induction if self.delta else bundle.InductionSample(),
+                    fabric=self.delta.fabric if self.delta else bundle.FabricState(),
+                    nas=self.delta.nas if self.delta else bundle.NASState(),
+                    plane_reasons=(
+                        dict(self.delta.reasons) if self.delta else {"plane": "not started"}
+                    ),
                 ),
                 config.BUNDLE,
                 config.MODEL,
