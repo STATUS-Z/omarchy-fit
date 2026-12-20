@@ -50,6 +50,10 @@ if python3 "$LIB/verify.py" --quiet; then
   if [ -f "$ROOT/bpf/npc.o" ]; then
   install -d /usr/local/lib/omarchy-fit/bpf
   install -m 0644 "$ROOT/bpf/npc.o" /usr/local/lib/omarchy-fit/bpf/npc.o
+  # The daemon pins its NPC map here. Without the directory, pinning fails with
+  # E2BIG and the bundle reports the population as unavailable for a reason that
+  # was fixable at install time.
+  install -d /sys/fs/bpf/omarchy-fit 2>/dev/null || true
   echo "installed the NPC BPF object"
 else
   echo "note: bpf/npc.o not built; run bpf/build.sh to enable NPC observation"
