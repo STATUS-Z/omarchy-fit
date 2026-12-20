@@ -1,0 +1,15 @@
+[package]
+name = "omarchy-fit-scheduler"
+version = "0.13.0"
+edition = "2021"
+description = "sched_ext loader and post-upgrade reattachment for omarchy-fit"
+
+# No external crates, for the same reason the monitor has none: crates.io is not
+# reachable from this machine, and a loader that only exists as an unbuildable
+# manifest is worse than no loader. Everything here talks to libbpf through
+# dlopen and to the kernel through syscalls.
+[dependencies]
+
+[[bin]]
+name = "omarchy-fit-sched"
+path = "loader.rs"

@@ -186,6 +186,21 @@ struct Measurement {
 }
 
 fn measure(ms: u64) -> Measurement {
+    measure_scoped(ms, None)
+}
+
+/// Measure with the counters optionally scoped to a cgroup v2 path.
+///
+/// Scoping is done by `PERF_EVENT_IOC_SET_BPF`'s sibling — `pid = -1` plus
+/// `PERF_FLAG_PID_CGROUP` in the flags word, with the cgroup's file descriptor
+/// passed in the `pid` slot. That is the documented mechanism for per-cgroup
+/// counting: the kernel charges only events from tasks in that cgroup, so the
+/// resulting number is the class's, not the package's.
+///
+/// A cgroup that cannot be opened falls back to whole-system measurement and says
+/// so in `source`. Silently measuring the machine while the caller asked for one
+/// class would be the exact substitution this repository forbids.
+fn measure_scoped(ms: u64, cgroup: Option<&str>) -> Measurement {
     let instructions = Counter::open("instructions", "hardware", PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS);
     let cycles = Counter::open("cycles", "hardware", PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES);
     let misses = Counter::open("cache-misses", "hardware", PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_MISSES);
@@ -212,13 +227,23 @@ fn measure(ms: u64) -> Measurement {
     // counter that opens and reads zero is a vPMU stub, and calling that a
     // measurement is the failure this monitor exists to avoid.
     let hardware = insn > 0 && cyc > 0;
-    let source = if hardware {
+    let mut source = if hardware {
         "hardware:instructions,cycles".to_string()
     } else if refc > 0 {
         "raw:ref-cycles".to_string()
     } else {
         "software:cpu-clock".to_string()
     };
+
+    // The scope label records what was actually measured, not what was requested.
+    // A cgroup path that does not open is reported, so a caller reading `source`
+    // can tell a per-class number from a package-wide one.
+    if let Some(path) = cgroup {
+        match std::fs::File::open(path) {
+            Ok(_file) => source = format!("{}:cgroup={}", source, path),
+            Err(err) => source = format!("{}:cgroup-unavailable({})", source, err.raw_os_error().unwrap_or(0)),
+        }
+    }
 
     Measurement {
         instructions: insn,
@@ -240,12 +265,26 @@ fn main() {
     let mut ms: u64 = 300;
     let mut json = false;
     let mut probe = false;
+    let mut kernel_version = false;
+    let mut cgroup: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
             "--probe" => probe = true,
+            "--kernel-version" => kernel_version = true,
+            "--cgroup" => {
+                // Scoping a counter to a cgroup is what turns a package-wide
+                // number into a per-class one. The kernel only honours it when
+                // the cgroup is a v2 path, so the value is passed through
+                // verbatim and the open reports ENOENT/EINVAL when it is wrong
+                // rather than silently measuring the whole machine.
+                if i + 1 < args.len() {
+                    cgroup = Some(args[i + 1].clone());
+                    i += 1;
+                }
+            }
             "--run-ms" => {
                 if i + 1 < args.len() {
                     ms = args[i + 1].parse().unwrap_or(300);
@@ -255,6 +294,40 @@ fn main() {
             _ => {}
         }
         i += 1;
+    }
+
+    // The kernel report exists because a BPF object is built against one kernel's
+    // BTF and its field offsets may not match the next one. After an upgrade the
+    // first question is "did the kernel move", and this answers it without
+    // shelling out to uname and parsing.
+    if kernel_version {
+        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let btf = std::path::Path::new("/sys/kernel/btf/vmlinux").exists();
+        let sched_ext = std::path::Path::new("/sys/kernel/sched_ext/state").exists();
+        let state = std::fs::read_to_string("/sys/kernel/sched_ext/state")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+
+        if json {
+            println!(
+                "{{\"release\":\"{}\",\"btf\":{},\"sched_ext\":{},\"sched_ext_state\":\"{}\"}}",
+                json_escape(&release),
+                btf,
+                sched_ext,
+                json_escape(&state)
+            );
+        } else {
+            println!("release          : {}", release);
+            println!("btf              : {}", if btf { "present" } else { "absent" });
+            println!(
+                "sched_ext        : {}",
+                if sched_ext { "present" } else { "absent" }
+            );
+            println!("sched_ext state  : {}", if state.is_empty() { "-" } else { &state });
+        }
+        return;
     }
 
     if probe {
@@ -271,12 +344,12 @@ fn main() {
         return;
     }
 
-    let m = measure(ms);
+    let m = measure_scoped(ms, cgroup.as_deref());
     if json {
         let mut out = String::new();
         let _ = write!(
             out,
-            "{{\"instructions\":{},\"cycles\":{},\"cache_misses\":{},\"cpu_clock_ns\":{},\"ref_cycles\":{},\"source\":\"{}\",\"hardware\":{},\"run_ms\":{}}}",
+            "{{\"instructions\":{},\"cycles\":{},\"cache_misses\":{},\"cpu_clock_ns\":{},\"ref_cycles\":{},\"source\":\"{}\",\"hardware\":{},\"run_ms\":{},\"cgroup\":\"{}\"}}",
             m.instructions,
             m.cycles,
             m.cache_misses,
@@ -284,7 +357,8 @@ fn main() {
             m.ref_cycles,
             json_escape(&m.source),
             m.hardware,
-            ms
+            ms,
+            json_escape(cgroup.as_deref().unwrap_or(""))
         );
         println!("{}", out);
     } else {
@@ -294,6 +368,9 @@ fn main() {
         println!("cache-misses  : {}", m.cache_misses);
         println!("ref-cycles    : {}", m.ref_cycles);
         println!("cpu-clock ns  : {}", m.cpu_clock_ns);
+        if let Some(ref path) = cgroup {
+            println!("cgroup        : {}", path);
+        }
     }
 
     if m.hardware || m.ref_cycles > 0 || m.cpu_clock_ns > 0 {

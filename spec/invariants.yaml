@@ -238,3 +238,157 @@ invariants:
     gate: contract
     status: active
     symbol: execution.ExecutionPlane._tick_resource
+
+  # ---- the composition layer ---------------------------------------------
+  - id: I27-alignment-classifies-every-decision
+    statement: >
+      Every policy decision is classified into one of the nine alignment cells,
+      and the gate refuses the distribution when any Chaotic Evil decision has
+      ever been made. A decision that relaxes the configured structure while
+      reducing usable capacity has no defence, so one instance fails the gate.
+    gate: alignment
+    status: active
+    symbol: alignment_classifier.AlignmentState.gate
+
+  - id: I28-energy-is-attributed-per-class
+    statement: >
+      The RAPL package delta is attributed across cgroups by their measured
+      cpu.stat usage share, and every class either gets an energy figure or a
+      reason it cannot. A machine without RAPL reports the interface it checked
+      rather than a zero dressed as a measurement.
+    gate: energy_attribution
+    status: active
+    symbol: energy.attribute
+
+  - id: I29-differential-compares-without-rapl
+    statement: >
+      Two scheduling configurations are compared by energy per unit time when RAPL
+      exists and by CPU seconds per unit time when it does not, and the result
+      carries the source it used. A relative comparison labelled as an absolute
+      power measurement is the substitution this invariant forbids.
+    gate: differential
+    status: active
+    symbol: differential.compare
+
+  - id: I30-adversarial-search-is-bounded
+    statement: >
+      The deadline miss rate is maximised over an enumerated profile space, and the
+      search is bounded by both an iteration count and a wall-clock cap. A search
+      that stops early reports that the space is not exhausted, so "no profile
+      broke it" is distinguishable from "we stopped looking".
+    gate: adversarial_induction
+    status: active
+    symbol: adversarial_induction.search
+
+  - id: I31-failure-modes-are-typed
+    statement: >
+      Every refusal in the plane belongs to a closed set of eleven typed modes, and
+      a bundle carrying a mode outside that set fails validation. The whitelist
+      check makes an undeclared active mode a failure rather than a curiosity.
+    gate: failure_modes
+    status: active
+    symbol: failure_modes.validate
+
+  - id: I32-deadlines-inherit-and-tighten
+    statement: >
+      A deadline propagates backwards through the coupling graph as
+      min(tau_b, tau_a - delta_hop) with delta_hop the median measured edge
+      latency, and inheritance never raises a configured deadline. Thermal margin
+      scales the coherence deadline down as the package heats and never below
+      epsilon_min, because a deadline scaled to zero is not a bound.
+    gate: deadline_inheritance
+    status: active
+    symbol: deadline_inheritance.inherit
+
+  - id: I33-layers-separate-by-deadline
+    statement: >
+      Tasks with a deadline at or below tau_2 form the coherent layer and are
+      guaranteed a bandwidth share at least their own utilisation plus epsilon;
+      tasks without a deadline form the class layer and are policy-steered. A
+      coherent set whose reservation is below its demand is refused with the
+      arithmetic that shows it will miss by construction.
+    gate: scheduling_layers
+    status: active
+    symbol: scheduling_layers.check
+
+  - id: I34-negotiation-stays-in-envelope
+    statement: >
+      An NPC's policy proposal is accepted only when both its current and proposed
+      values are inside the envelope, and a refusal is counted rather than clamped.
+      Clamping would let an NPC reach a state it never proposed and hide that the
+      proposal was rejected.
+    gate: negotiation
+    status: active
+    symbol: negotiation.negotiate
+
+  - id: I35-ticks-replay-exactly
+    statement: >
+      Every tick appends a record of its weights, policies, deadline, and writes,
+      and replaying that record through the transition reproduces the writes
+      exactly. A record with no writes cannot be replayed, and a divergence is
+      reported rather than tolerated.
+    gate: replay
+    status: active
+    symbol: replay.replay
+
+  - id: I36-self-overhead-is-bounded
+    statement: >
+      The daemon's own CPU time as a fraction of the machine's is measured from
+      /proc/stat over an interval and must stay below epsilon_self. An
+      unmeasurable ratio does not pass: a daemon that cannot prove it is cheap has
+      not proved it.
+    gate: self_overhead
+    status: active
+    symbol: self_overhead.measure
+
+  - id: I37-discovery-requires-replay
+    statement: >
+      A feature pair whose absolute correlation reaches theta is a candidate
+      invariant, and a candidate is promoted to a gate row only when replay
+      confirms the relation is deterministic. A correlation that appears in one run
+      is a coincidence, and the reason string records which of the two happened.
+    gate: discovery
+    status: active
+    symbol: discovery.promote
+
+  # ---- the survival layer ------------------------------------------------
+  - id: I38-upgrade-bracket-is-closed
+    statement: >
+      Every package transaction is bracketed: the pre-hook records the transaction
+      and snapshots the state, the post-hook closes the record and reloads the
+      daemon, and when pacman skips the post-hook the watchdog recovers from the
+      snapshot. Pacman skips post-transaction hooks on failure, so the watchdog is
+      the only path that resumes a plane left paused by a failed upgrade.
+    gate: upgrade_sim
+    status: active
+    symbol: upgrade.recover
+
+  - id: I39-upgrade-invariants-hold
+    statement: >
+      Six invariants hold across a bracket: the bundle schema matches the daemon,
+      every BPF program is attached, the service is active, no state path is under
+      a package-owned tree, hooks live in /etc/pacman.d/hooks, and a kernel skew
+      implies a reload. The simulation checks the four that need no privileges; the
+      other two are checked against the installed layout.
+    gate: upgrade_sim
+    status: active
+    symbol: verify_upgrade.upgrade_sim
+
+  - id: I40-schema-migrates-or-refuses
+    statement: >
+      A state document from an older schema is migrated one version at a time, and
+      a document whose migration path is incomplete, or which is newer than the
+      daemon, is refused rather than guessed. A pre-versioning document is refused
+      because it cannot be reliably interpreted.
+    gate: upgrade_sim
+    status: active
+    symbol: upgrade_state.compatible
+
+  - id: I41-real-upgrade-is-not-claimed
+    statement: >
+      A real upgrade is claimed only when upgrade_real ran inside a disposable VM
+      and returned survived. Everywhere else the row is not_run with the reason, so
+      a simulation is never reported as an upgrade that happened.
+    gate: upgrade_real
+    status: active
+    symbol: verify_upgrade.upgrade_real

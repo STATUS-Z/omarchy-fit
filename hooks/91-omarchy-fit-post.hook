@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Upgrade
+Operation = Install
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Reattaching the omarchy-fit plane after this transaction...
+When = PostTransaction
+Exec = /usr/local/lib/omarchy-fit/omarchy-fit-post.sh

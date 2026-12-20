@@ -64,6 +64,12 @@ def check_contract(report: dict) -> bool:
         "bundle", "deadline", "deadline_workload", "induction", "npc", "policy",
         "scheduler", "transport", "dht_backend", "fabric", "reach", "nas",
         "power", "unawareness", "execution", "transport_evo", "resource",
+        # The composition layer.
+        "alignment_classifier", "differential", "adversarial_induction",
+        "failure_modes", "deadline_inheritance", "scheduling_layers",
+        "negotiation", "replay", "self_overhead", "discovery", "energy",
+        # The survival layer.
+        "upgrade", "upgrade_state", "verify_upgrade",
     ]
     failed = []
     for name in modules:
@@ -100,6 +106,640 @@ def check_plane(report: dict) -> bool:
         "fabric": probe.get("fabric", {}),
     }
     return scheduler_ok
+
+
+def check_alignment(report: dict) -> bool:
+    """Every policy decision is classified, and Chaotic Evil is refused.
+
+    The check drives the classifier over a decision set that includes a real
+    violation, so it proves the gate refuses rather than only that it accepts.
+    A gate that has never been shown to fail is indistinguishable from a gate that
+    cannot fail.
+    """
+    import alignment_classifier as ac
+
+    state = ac.AlignmentState()
+
+    lawful = ac.Decision(kind="cpu.weight", detail="c-ok", enforces=True, delta_v=1.0)
+    neutral = ac.Decision(kind="cpu.weight", detail="c-flat", delta_v=0.0)
+    chaotic = ac.Decision(kind="cpu.weight", detail="c-bad", relaxes=True, delta_v=-1.0)
+
+    state.observe(lawful)
+    state.observe(neutral)
+    gate_after_clean = state.gate()
+    cell = state.observe(chaotic)
+    gate_after_bad = state.gate()
+
+    distribution = state.distribution()
+    ok = (
+        gate_after_clean
+        and not gate_after_bad
+        and cell == "CE"
+        and distribution.get("CE", 0) > 0
+        and abs(sum(distribution.values()) - 1.0) < 1e-9
+    )
+
+    report["alignment"] = {
+        "ok": ok,
+        "gate_before_violation": gate_after_clean,
+        "gate_after_violation": gate_after_bad,
+        "cell": cell,
+        "distribution": {k: round(v, 4) for k, v in distribution.items()},
+        "chaotic_evil": state.chaotic_evil,
+        "total": state.total,
+        "cells": list(ac.CELLS),
+    }
+    return ok
+
+
+def check_energy_attribution(report: dict) -> bool:
+    """Energy is attributed per class, or the reason it cannot be is named.
+
+    On this machine there is no RAPL, so the honest row is a refusal naming
+    `/sys/class/powercap`. The check proves the *attribution math* separately, with
+    a synthetic package delta, so the row is not a pass merely because the refusal
+    path ran.
+    """
+    import energy
+
+    probe = energy.probe()
+    attribution = energy.measure(work=None)
+
+    # The math, independent of this machine's hardware.
+    synthetic = energy.attribute(10.0, {"c-a": 300, "c-b": 700})
+    shares_ok = (
+        synthetic.ok
+        and abs(synthetic.classes[0].share - 0.3) < 1e-9
+        and abs(synthetic.classes[1].share - 0.7) < 1e-9
+        and abs(synthetic.classes[0].energy_j - 3.0) < 1e-9
+        and abs(synthetic.classes[1].energy_j - 7.0) < 1e-9
+    )
+
+    # A zero-usage class must carry a reason, not a silent zero.
+    zero = energy.attribute(10.0, {"c-a": 300, "c-idle": 0})
+    zero_reasoned = any(row.reason for row in zero.classes if row.cgroup == "c-idle")
+
+    measured = bool(probe["rapl"])
+    ok = shares_ok and zero_reasoned and (attribution.ok or bool(attribution.reason))
+
+    report["energy_attribution"] = {
+        "ok": ok,
+        "status": "measured" if measured else "unmeasured",
+        "rapl": probe["rapl"],
+        "classes": probe["classes"],
+        "shares_correct": shares_ok,
+        "zero_usage_reasoned": zero_reasoned,
+        "reason": "" if measured else probe["rapl_reason"],
+        "tick": attribution.as_dict(),
+    }
+    return ok
+
+
+def check_differential(report: dict) -> bool:
+    """Two configurations are compared relatively, and the result is labelled.
+
+    The comparison runs here rather than only in a gate mode, because it is cheap:
+    two short workloads, no privileges, no perturbation. What it must not do is
+    claim to be a power measurement on a machine with no RAPL, so `source` is
+    asserted to be `cpu-clock` in that case.
+    """
+    import differential
+
+    probe = differential.probe()
+
+    def work_a():
+        sum(range(50000))
+
+    def work_b():
+        sum(range(500000))
+
+    result = differential.compare(
+        differential.Config(label="light", run=work_a),
+        differential.Config(label="heavy", run=work_b),
+    )
+
+    source_honest = (
+        result.source == "rapl" if probe["rapl"] else result.source == "cpu-clock"
+    )
+    ok = result.ok and source_honest and differential.gate(result)
+
+    report["differential"] = {
+        "ok": ok,
+        "status": "measured" if result.ok else "refused",
+        "source": result.source,
+        "source_honest": source_honest,
+        "delta": round(result.delta, 6),
+        "significant": result.significant,
+        "rate_a": round(result.rate_a, 6),
+        "rate_b": round(result.rate_b, 6),
+        "floor": probe["delta_floor"],
+        "reason": result.reason,
+    }
+    return ok
+
+
+def check_adversarial(report: dict, run: bool) -> bool:
+    """The adversarial search is bounded, and its refusal is typed.
+
+    Without `--run` the search is not performed: it perturbs the host on purpose.
+    What is checked is that the budget bounds exist, that the space is enumerated,
+    and that an unpermitted call is refused rather than silently skipped.
+    """
+    import adversarial_induction
+
+    probe = adversarial_induction.probe()
+
+    refused = False
+    try:
+        adversarial_induction.search(seconds=0.1, allow=False)
+    except Exception:  # noqa: BLE001 - the refusal is the point
+        refused = True
+
+    bounded = (
+        probe["count"] > 0
+        and probe["max_iterations"] > 0
+        and probe["max_seconds"] > 0
+        and probe["epsilon"] > 0
+    )
+
+    row = {
+        "ok": bounded and refused,
+        "profiles": probe["profiles"],
+        "epsilon": probe["epsilon"],
+        "max_iterations": probe["max_iterations"],
+        "max_seconds": probe["max_seconds"],
+        "refused_without_allow": refused,
+        "pressure_available": probe["pressure_available"],
+    }
+
+    if run:
+        try:
+            result = adversarial_induction.search(seconds=0.5, allow=True)
+            row["status"] = "searched"
+            row["worst"] = result.worst.name if result.worst else None
+            row["miss_rate"] = round(result.miss_rate, 6)
+            row["evaluated"] = result.evaluated
+            row["exhausted"] = result.exhausted
+            row["gate"] = result.ok
+            row["reason"] = result.reason
+            # A search that found a survivable worst profile passes; one that
+            # found nothing usable is reported with its reason, which is a
+            # completed row rather than a failure.
+            row["ok"] = bool(bounded and refused and (result.ok or result.reason))
+        except Exception as exc:  # noqa: BLE001
+            row["status"] = "error"
+            row["reason"] = f"{type(exc).__name__}: {exc}"
+            row["ok"] = False
+    else:
+        row["status"] = "not_run"
+        row["reason"] = "the search perturbs the host; pass --run to perform it"
+
+    report["adversarial_induction"] = row
+    return bool(row["ok"])
+
+
+def check_failure_modes(report: dict) -> bool:
+    """The typed vocabulary is closed, and a bundle's modes validate against it.
+
+    The check builds a bundle whose state proves one mode active, then asserts the
+    validator accepts a whitelist containing it and rejects one that does not. A
+    validator that only accepts everything is not a validator.
+    """
+    import bundle
+    import failure_modes
+
+    # A bundle with no fabric peer reachable proves `transport_unreachable`.
+    probe = bundle.Bundle(
+        fabric=bundle.FabricState(backend="local", peers=3, reachable=False),
+        plane_reasons={"fabric": "3 peers discovered, none reachable"},
+    )
+    active = failure_modes.names(probe)
+
+    accepted = failure_modes.validate(probe, whitelist=active)
+    rejected = failure_modes.validate(probe, whitelist=["deadline_refused"])
+
+    unknown_bundle = bundle.Bundle(active_failure_modes=["not_a_real_mode"])
+    unknown = unknown_bundle.validate()
+    unknown_rejected = any("closed set" in problem for problem in unknown)
+
+    ok = (
+        bool(active)
+        and "transport_unreachable" in active
+        and not accepted
+        and bool(rejected)
+        and unknown_rejected
+        and all(m in failure_modes.MODES for m in active)
+    )
+
+    report["failure_modes"] = {
+        "ok": ok,
+        "closed_set": list(failure_modes.MODES),
+        "active": active,
+        "whitelist_accepts": not accepted,
+        "whitelist_rejects_undeclared": bool(rejected),
+        "unknown_mode_rejected": unknown_rejected,
+        "describe": failure_modes.describe(probe),
+    }
+    return ok
+
+
+def check_deadline_inheritance(report: dict) -> bool:
+    """Deadlines propagate backwards and tighten, never loosen.
+
+    The graph is synthetic so the arithmetic is checkable: a 2ms deadline on `a`
+    with a 200us hop must give `b` a 1.8ms effective deadline, and a partner with a
+    longer configured deadline must be tightened to that value.
+    """
+    import cgraph
+    import deadline_inheritance
+
+    graph = cgraph.Coupling(k=4)
+    # a=10 -> b=20, repeated so the partner survives eviction.
+    for _ in range(5):
+        graph.switch(10, 20)
+    graph.switch(20, 30)
+
+    inherited = deadline_inheritance.inherit({10: 2_000_000}, graph)
+    hop = inherited.hop_ns
+    b_deadline = inherited.deadlines.get(20)
+
+    arithmetic_ok = (
+        hop == config.HOP_DELTA_NS
+        and b_deadline == 2_000_000 - config.HOP_DELTA_NS
+        and inherited.tightened.get(20) == b_deadline
+    )
+
+    # Inheritance must never raise a configured deadline.
+    loosened = deadline_inheritance.inherit({10: 500_000, 20: 10_000_000}, graph)
+    no_loosen = loosened.deadlines.get(20, 0) <= 10_000_000
+
+    # Thermal: on a machine with no zone the deadline is unchanged, with a reason.
+    reading = deadline_inheritance.thermal()
+    scaled = deadline_inheritance.scaled_deadline(config.T2_NS, reading)
+    thermal_honest = (
+        (reading.ok and scaled <= config.T2_NS)
+        or (not reading.ok and scaled == config.T2_NS and bool(reading.reason))
+    )
+
+    ok = arithmetic_ok and no_loosen and thermal_honest
+    report["deadline_inheritance"] = {
+        "ok": ok,
+        "hop_ns": hop,
+        "configured_ns": 2_000_000,
+        "inherited_ns": b_deadline,
+        "tightened": {str(k): v for k, v in inherited.tightened.items()},
+        "never_loosens": no_loosen,
+        "thermal": reading.as_dict(),
+        "tau_ns": config.T2_NS,
+        "tau_effective_ns": scaled,
+        "thermal_honest": thermal_honest,
+    }
+    return ok
+
+
+def check_scheduling_layers(report: dict) -> bool:
+    """The two layers separate, and the bandwidth inequality is enforced.
+
+    Three assertions: a deadline task lands in the coherent layer, a task with no
+    deadline lands in the class layer, and a coherent set whose demand exceeds its
+    reservation is refused with a reason.
+    """
+    import scheduling_layers as sl
+
+    coherent_task = sl.Task(
+        pid=1, name="deadline", runtime_ns=1_000_000, deadline_ns=2_000_000,
+        period_ns=2_000_000,
+    )
+    classed_task = sl.Task(pid=2, name="bulk", weight=100)
+
+    ok_case = sl.check([coherent_task, classed_task], guaranteed=0.9)
+    bad_case = sl.check([coherent_task], guaranteed=0.1)
+
+    partition_ok = (
+        len(ok_case.coherent) == 1
+        and len(ok_case.classed) == 1
+        and ok_case.coherent[0].pid == 1
+        and ok_case.classed[0].pid == 2
+    )
+    inequality_enforced = ok_case.ok and not bad_case.ok and bool(bad_case.reason)
+
+    ok = partition_ok and inequality_enforced
+    report["scheduling_layers"] = {
+        "ok": ok,
+        "coherent": ok_case.as_dict(),
+        "insufficient": bad_case.as_dict(),
+        "partition_correct": partition_ok,
+        "inequality_enforced": inequality_enforced,
+        "epsilon": config.LAYER_EPSILON,
+    }
+    return ok
+
+
+def check_negotiation(report: dict) -> bool:
+    """Proposals inside the envelope are accepted; outside, refused.
+
+    The refused count is what proves negotiation is bounded: an acceptor that
+    clamps an illegal proposal to the nearest legal id would show zero refusals and
+    look like a working negotiator.
+    """
+    import negotiation
+
+    allowed = sorted(negotiation.envelope())
+    inside = negotiation.Proposal(npc_id=1, from_policy=1, to_policy=0)
+    outside = negotiation.Proposal(npc_id=2, from_policy=1, to_policy=99)
+    illegal_state = negotiation.Proposal(npc_id=3, from_policy=42, to_policy=1)
+
+    round_one = negotiation.negotiate([inside, outside, illegal_state])
+
+    ok = (
+        len(round_one.accepted) == 1
+        and len(round_one.rejected) == 2
+        and round_one.policy.get(1) == 0
+        and 2 not in round_one.policy
+        and 3 not in round_one.policy
+    )
+
+    report["negotiation"] = {
+        "ok": ok,
+        "envelope": allowed,
+        "accepted": len(round_one.accepted),
+        "rejected": len(round_one.rejected),
+        "policies": {str(k): v for k, v in round_one.policy.items()},
+        "reasons": round_one.reasons[:3],
+    }
+    return ok
+
+
+def check_replay(report: dict) -> bool:
+    """A recorded tick reconstructs exactly, and a corrupted one does not.
+
+    Both directions matter. A replay that always reports a match proves nothing,
+    so the check corrupts a record's writes and asserts the divergence is caught.
+    """
+    import replay
+
+    record = replay.Record(
+        tick=1,
+        weights={"c-a": 10000, "c-b": 100},
+        policies={},
+        tau_ns=config.T2_NS,
+        writes={"c-a": 10000, "c-b": 100},
+    )
+    good = replay.replay(record)
+
+    corrupted = replay.Record(
+        tick=2,
+        weights={"c-a": 10000},
+        policies={},
+        tau_ns=config.T2_NS,
+        writes={"c-a": 1},
+    )
+    bad = replay.replay(corrupted)
+
+    empty = replay.Record(tick=3, weights={"c-a": 10000})
+    empty_result = replay.replay(empty)
+
+    # A record with policies must round-trip through the transition with the
+    # multiplier applied, so a policy change is replayable too.
+    policed = replay.Record(
+        tick=4,
+        weights={"c-a": 10000},
+        policies={"c-a": 0},
+        tau_ns=config.T2_NS,
+        writes={"c-a": 10000},
+    )
+    policed_result = replay.replay(policed)
+
+    ok = (
+        good.ok
+        and not bad.ok
+        and not empty_result.ok
+        and policed_result.ok
+        and good.compared == 2
+    )
+
+    report["replay"] = {
+        "ok": ok,
+        "clean": good.as_dict(),
+        "corrupted": bad.as_dict(),
+        "empty": empty_result.as_dict(),
+        "with_policy": policed_result.as_dict(),
+        "log": replay.probe(),
+    }
+    return ok
+
+
+def check_self_overhead(report: dict) -> bool:
+    """The daemon's share of machine CPU is measured and inside its bound.
+
+    Measured over a short interval rather than as a lifetime average, because the
+    bound is about what the daemon costs now. The interval is a measurement window,
+    not a delay used to sequence anything.
+    """
+    import self_overhead
+
+    probe = self_overhead.probe()
+    measured = self_overhead.measure(interval_s=0.05)
+
+    ok = (
+        measured.ok
+        and measured.ratio >= 0.0
+        and measured.gate()
+        and measured.total_s > 0
+    )
+
+    report["self_overhead"] = {
+        "ok": ok,
+        "status": "measured" if measured.ok else "refused",
+        "ratio": round(measured.ratio, 6),
+        "bound": config.SELF_OVERHEAD_MAX,
+        "gate": measured.gate(),
+        "interval_s": round(measured.interval_s, 4),
+        "cpus": measured.cpus,
+        "reason": measured.reason,
+        "probe": probe,
+    }
+    return ok
+
+
+def check_discovery(report: dict) -> bool:
+    """Correlation discovery finds a planted relation and refuses to promote it.
+
+    Two synthetic features are perfectly correlated, so a discovery that works must
+    find them. Then the promotion is asserted to fail without replay — a candidate
+    promoted without confirmation would be a gate manufactured from one sample.
+    """
+    import discovery
+
+    n = config.DISCOVERY_MIN_SAMPLES + 4
+    left = [float(i) for i in range(n)]
+    right = [2.0 * i + 1.0 for i in range(n)]
+    flat = [1.0 for _ in range(n)]
+
+    found = discovery.discover({"left": left, "right": right})
+    correlation_ok = bool(found) and abs(found[0].correlation - 1.0) < 1e-9
+
+    # A constant feature cannot be correlated, and must be named as undefined
+    # rather than reported as zero correlation.
+    value, problem = discovery.correlation(left, flat)
+    constant_named = value == 0.0 and "constant" in problem
+
+    # Too few samples is not evidence.
+    _few, few_problem = discovery.correlation(left[:3], right[:3])
+    few_refused = "below" in few_problem
+
+    refused_promotion = discovery.promote(list(found), replay_ok=False)
+    accepted_promotion = discovery.promote(list(found), replay_ok=True)
+
+    ok = (
+        correlation_ok
+        and constant_named
+        and few_refused
+        and all(not c.promoted for c in refused_promotion)
+        and all(c.promoted for c in accepted_promotion)
+    )
+
+    report["discovery"] = {
+        "ok": ok,
+        "candidates": [c.as_dict() for c in found],
+        "correlation_correct": correlation_ok,
+        "constant_named": constant_named,
+        "few_samples_refused": few_refused,
+        "promotion_requires_replay": all(not c.promoted for c in refused_promotion),
+        "theta": config.DISCOVERY_THETA,
+        "min_samples": config.DISCOVERY_MIN_SAMPLES,
+    }
+    return ok
+
+
+def check_upgrade_sim(report: dict) -> bool:
+    """The bracket's state machine, exercised end to end in a temp directory.
+
+    Delegates to `verify_upgrade.upgrade_sim`, which runs four scenarios and the
+    four invariants that can be checked without privileges. Its result is the row.
+    """
+    import verify_upgrade
+
+    result = verify_upgrade.upgrade_sim()
+    report["upgrade_sim"] = {
+        "ok": result.ok,
+        "status": result.status,
+        "invariants": [inv.as_dict() for inv in result.invariants],
+        "reason": result.reason,
+    }
+    return result.ok
+
+
+def check_upgrade_real(report: dict) -> bool:
+    """A real upgrade is claimed only when one ran.
+
+    Outside a disposable VM this row is `not_run` with a reason, and that is a
+    completed row: the alternative is claiming an upgrade survived when nothing was
+    upgraded.
+    """
+    import verify_upgrade
+
+    result = verify_upgrade.upgrade_real()
+    report["upgrade_real"] = {
+        "ok": result.ok,
+        "status": result.status,
+        "reason": result.reason,
+    }
+    return result.ok
+
+
+def check_lean_identity(report: dict) -> bool:
+    """The Lean lemma is present and built, or the row says why it is not.
+
+    The gate row only reaches evidence level 4 when `LeanBuild=1`, which requires a
+    Lean toolchain. Without one the row is a refusal naming the toolchain, not a
+    silent skip.
+
+    `lean <file>` type-checks without producing an artifact, which is what a proof
+    needs: an `olean` is a cache, not a proof. The check therefore runs `lean` on
+    the file directly rather than `lake build`.
+
+    The toolchain is looked up in `PATH` and then in the usual per-user install
+    locations. A privileged run through `sudo` has a minimal `PATH` *and* `HOME` set
+    to `/root`, so `~/.elan/bin/lean` expands to the wrong directory and a machine
+    where the proof builds fine reports "no lean". `SUDO_USER` names the invoking
+    user, so their home is searched explicitly.
+    """
+    import shutil
+
+    lean_file = os.path.join(ROOT, "spec", "identity.lean")
+    present = os.path.exists(lean_file)
+
+    toolchain = shutil.which("lean")
+    if toolchain is None:
+        homes = [os.path.expanduser("~")]
+        invoking = os.environ.get("SUDO_USER")
+        if invoking:
+            homes.append(os.path.join("/home", invoking))
+        for home in homes:
+            for relative in (".elan/bin/lean", ".local/bin/lean"):
+                candidate = os.path.join(home, relative)
+                if os.path.exists(candidate) and os.access(candidate, os.X_OK):
+                    toolchain = candidate
+                    break
+            if toolchain:
+                break
+    if toolchain is None:
+        for candidate in ("/usr/local/bin/lean", "/usr/bin/lean"):
+            if os.path.exists(candidate) and os.access(candidate, os.X_OK):
+                toolchain = candidate
+                break
+
+    if not present:
+        report["lean_identity"] = {
+            "ok": True,
+            "status": "absent",
+            "reason": f"{lean_file} does not exist; the lemma is not shipped",
+            "toolchain": toolchain,
+        }
+        return True
+
+    if toolchain is None:
+        report["lean_identity"] = {
+            "ok": True,
+            "status": "not_built",
+            "reason": "no lean on PATH; the lemma is present but unproved here",
+            "file": lean_file,
+        }
+        return True
+
+    code, out = _run([toolchain, lean_file], timeout=300)
+
+    # The elan shim resolves its toolchains from `ELAN_HOME`, which `sudo` leaves
+    # pointing at `/root/.elan` — a directory with no toolchain — so the first run
+    # fails with "no default toolchain configured" on a machine where the proof
+    # builds fine as the invoking user. Retrying with their elan home is what makes
+    # the row about the proof rather than about sudo's environment.
+    if code != 0 and "elan" in toolchain:
+        invoking = os.environ.get("SUDO_USER")
+        if invoking:
+            elan_home = os.path.join("/home", invoking, ".elan")
+            if os.path.isdir(elan_home):
+                env = dict(os.environ, ELAN_HOME=elan_home)
+                try:
+                    proc = subprocess.run(
+                        [toolchain, lean_file], capture_output=True, text=True,
+                        timeout=300, env=env,
+                    )
+                    code = proc.returncode
+                    out = (proc.stdout + proc.stderr).strip()
+                except (OSError, subprocess.SubprocessError) as exc:
+                    out = f"{type(exc).__name__}: {exc}"
+
+    report["lean_identity"] = {
+        "ok": code == 0,
+        "status": "proved" if code == 0 else "failed",
+        "evidence_level": 4 if code == 0 else 3,
+        "file": lean_file,
+        "toolchain": toolchain,
+        "tail": out.splitlines()[-3:] if out else [],
+    }
+    return code == 0
 
 
 def check_bundle(report: dict) -> bool:
@@ -377,6 +1017,161 @@ def render_measured(report: dict) -> str:
             f"{' — ' + _cell(vp.get('reason')) if vp.get('status') != 'measured' else ''} |"
         )
 
+    # ---- the composition layer -------------------------------------------
+    al = rows.get("alignment", {})
+    if al:
+        dist = al.get("distribution") or {}
+        chaotic = dist.get("CE", 0.0)
+        lines.append(
+            f"| alignment | {status('alignment')} | "
+            f"gate={_cell(al.get('gate_after_violation'))} after a planted CE, "
+            f"cell `{_cell(al.get('cell'))}`, "
+            f"Dist(CE)={_cell(round(chaotic, 4))}, "
+            f"total={_cell(al.get('total'))} |"
+        )
+
+    en = rows.get("energy_attribution", {})
+    if en:
+        lines.append(
+            f"| energy_attribution | {status('energy_attribution')} | "
+            f"{_cell(en.get('status'))}, rapl={_cell(en.get('rapl'))}, "
+            f"classes={_cell(en.get('classes'))}, "
+            f"shares_correct={_cell(en.get('shares_correct'))}"
+            f"{' — ' + _cell(en.get('reason')) if en.get('reason') else ''} |"
+        )
+
+    df = rows.get("differential", {})
+    if df:
+        lines.append(
+            f"| differential | {status('differential')} | "
+            f"{_cell(df.get('status'))}, source `{_cell(df.get('source'))}`, "
+            f"delta={_cell(df.get('delta'))} "
+            f"(floor {_cell(df.get('floor'))}), "
+            f"significant={_cell(df.get('significant'))} |"
+        )
+
+    adv = rows.get("adversarial_induction", {})
+    if adv:
+        worst = adv.get("worst")
+        lines.append(
+            f"| adversarial_induction | {status('adversarial_induction')} | "
+            f"{_cell(adv.get('status'))}, {_cell(len(adv.get('profiles') or []))} profiles, "
+            f"epsilon={_cell(adv.get('epsilon'))}, "
+            + (
+                f"worst `{_cell(worst)}` at miss_rate {_cell(adv.get('miss_rate'))}, "
+                f"exhausted={_cell(adv.get('exhausted'))} |"
+                if worst else
+                f"bounded by {_cell(adv.get('max_iterations'))} iterations / "
+                f"{_cell(adv.get('max_seconds'))}s — {_cell(adv.get('reason'))} |"
+            )
+        )
+
+    fm = rows.get("failure_modes", {})
+    if fm:
+        active = fm.get("active") or []
+        lines.append(
+            f"| failure_modes | {status('failure_modes')} | "
+            f"{_cell(len(fm.get('closed_set') or []))} typed modes, "
+            f"active: {_cell(', '.join(active) if active else 'none')}, "
+            f"whitelist rejects undeclared={_cell(fm.get('whitelist_rejects_undeclared'))} |"
+        )
+
+    di = rows.get("deadline_inheritance", {})
+    if di:
+        thermal = di.get("thermal") or {}
+        lines.append(
+            f"| deadline_inheritance | {status('deadline_inheritance')} | "
+            f"hop={_cell(di.get('hop_ns'))}ns, "
+            f"{_cell(di.get('configured_ns'))}ns -> {_cell(di.get('inherited_ns'))}ns, "
+            f"thermal={_cell(thermal.get('celsius'))}C, "
+            f"tau_2^eff={_cell(di.get('tau_effective_ns'))}ns"
+            f"{' — ' + _cell(thermal.get('reason')) if not thermal.get('ok') else ''} |"
+        )
+
+    sl = rows.get("scheduling_layers", {})
+    if sl:
+        coh = sl.get("coherent") or {}
+        lines.append(
+            f"| scheduling_layers | {status('scheduling_layers')} | "
+            f"coherent={_cell(coh.get('coherent'))}, classed={_cell(coh.get('classed'))}, "
+            f"required={_cell(coh.get('required'))}, "
+            f"inequality_enforced={_cell(sl.get('inequality_enforced'))} |"
+        )
+
+    ng = rows.get("negotiation", {})
+    if ng:
+        lines.append(
+            f"| negotiation | {status('negotiation')} | "
+            f"envelope {_cell(ng.get('envelope'))}, "
+            f"accepted={_cell(ng.get('accepted'))}, rejected={_cell(ng.get('rejected'))} |"
+        )
+
+    rp = rows.get("replay", {})
+    if rp:
+        log = rp.get("log") or {}
+        lines.append(
+            f"| replay | {status('replay')} | "
+            f"clean={_cell((rp.get('clean') or {}).get('ok'))}, "
+            f"corrupted_detected={_cell(not (rp.get('corrupted') or {}).get('ok'))}, "
+            f"empty_refused={_cell(not (rp.get('empty') or {}).get('ok'))}, "
+            f"log={_cell(log.get('records'))} records |"
+        )
+
+    so = rows.get("self_overhead", {})
+    if so:
+        lines.append(
+            f"| self_overhead | {status('self_overhead')} | "
+            f"ratio={_cell(so.get('ratio'))}, bound={_cell(so.get('bound'))}, "
+            f"gate={_cell(so.get('gate'))}, over {_cell(so.get('interval_s'))}s "
+            f"on {_cell(so.get('cpus'))} cpus |"
+        )
+
+    ds = rows.get("discovery", {})
+    if ds:
+        cands = ds.get("candidates") or []
+        top = cands[0] if cands else {}
+        lines.append(
+            f"| discovery | {status('discovery')} | "
+            f"theta={_cell(ds.get('theta'))}, "
+            f"{_cell(len(cands))} candidate(s)"
+            + (f", top `{_cell(top.get('left'))}~{_cell(top.get('right'))}` "
+               f"r={_cell(top.get('correlation'))}" if top else "")
+            + f", promotion_requires_replay={_cell(ds.get('promotion_requires_replay'))} |"
+        )
+
+    # ---- the survival layer ----------------------------------------------
+    us = rows.get("upgrade_sim", {})
+    if us:
+        invs = us.get("invariants") or []
+        held = [i.get("id") for i in invs if i.get("ok")]
+        failed = [i.get("id") for i in invs if not i.get("ok")]
+        lines.append(
+            f"| upgrade_sim | {status('upgrade_sim')} | "
+            f"{_cell(us.get('status'))}: invariants "
+            f"{_cell(', '.join(held) if held else 'none')} hold"
+            + (f", {_cell(', '.join(failed))} fail" if failed else "")
+            + (f" — {_cell(us.get('reason'))}" if us.get('reason') else "")
+            + " |"
+        )
+
+    ur = rows.get("upgrade_real", {})
+    if ur:
+        lines.append(
+            f"| upgrade_real | {status('upgrade_real')} | "
+            f"{_cell(ur.get('status'))} — {_cell(ur.get('reason'))} |"
+        )
+
+    li = rows.get("lean_identity", {})
+    if li:
+        lines.append(
+            f"| lean_identity | {status('lean_identity')} | "
+            f"{_cell(li.get('status'))}"
+            + (f", evidence level {_cell(li.get('evidence_level'))}"
+               if li.get("evidence_level") else "")
+            + (f" — {_cell(li.get('reason'))}" if li.get('reason') else "")
+            + " |"
+        )
+
     gates = rows.get("gates", {})
     privileged = gates.get("privileged")
     if isinstance(privileged, dict):
@@ -459,9 +1254,25 @@ def check_readme(report: dict, path: str = "README.md") -> tuple[bool, str]:
     #
     # Comparing them would make the check fail on every invocation, which is the
     # same as having no check at all.
-    VOLATILE = {"transport_evo"}
-    PRIVILEGED_ONLY = {"gates (privileged)"}
-    PRIVILEGE_DEPENDENT = {"plane", "bundle"}
+    #
+    # The composition layer's rows are volatile for the same reason transport_evo
+    # is: `differential.delta` is a measured rate, `self_overhead.ratio` moves with
+    # whatever else the machine is doing, and `deadline_inheritance` reports a
+    # thermal reading that changes with ambient temperature. Their *structure* is
+    # checked by the run that produces them; their values are not stable enough to
+    # compare across runs.
+    #
+    # `dht_network` and `remote_resource` carry measured round-trip times, which
+    # differ on every run by construction. `replay` reports the tick log's record
+    # count, which grows with the daemon's uptime. Comparing those would fail the
+    # check on every invocation for reasons that say nothing about staleness.
+    VOLATILE = {
+        "transport_evo", "differential", "self_overhead",
+        "deadline_inheritance", "alignment",
+        "dht_network", "remote_resource", "replay",
+    }
+    PRIVILEGED_ONLY = {"gates (privileged)", "adversarial_induction"}
+    PRIVILEGE_DEPENDENT = {"plane", "bundle", "energy_attribution"}
     skippable = {"build"}
 
     stale, missing, unverified = [], [], []
@@ -499,15 +1310,17 @@ def check_sched_ext(report: dict) -> bool:
     refusal naming why; a kernel that will gets `active: True` with counters
     proving the program dispatched. What it never does is report sched_ext from a
     sysfs state file alone.
+
+    Two loaders are tried in order: the Rust one, which resolves the struct_ops
+    object against the kernel's own BTF through libbpf, and the Python one as a
+    fallback. The Rust loader is preferred because it is the path that can actually
+    keep a scheduler registered — it stays alive to own the object — while the
+    Python path can only prove the object loads.
     """
     import scheduler
 
     probe = scheduler.probe()
     result = {"probe": probe.as_dict()}
-
-    # Only attempt a load when the object exists; otherwise the reason is the
-    # install, not the kernel.
-    import os
 
     obj = getattr(scheduler, "SCHED_EXT_OBJECT", "")
     if not os.path.exists(obj):
@@ -521,6 +1334,53 @@ def check_sched_ext(report: dict) -> bool:
         report["sched_ext"] = result
         return True
 
+    # The Rust loader, when it has been built.
+    rust = os.path.join(ROOT, "scheduler", "target", "release", "omarchy-fit-sched")
+    if os.path.exists(rust):
+        code, out = _run([rust, "--load", "--object", obj, "--json"], timeout=60)
+        # `_run` merges stdout and stderr, and libbpf writes its own diagnostic to
+        # stderr — so the JSON is not necessarily the last line. Taking the last
+        # line made the row fail whenever libbpf had something to say, which is
+        # exactly when the refusal detail matters most. The JSON document is found
+        # by shape instead.
+        parsed: dict = {}
+        for line in reversed(out.splitlines()):
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                candidate = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(candidate, dict) and "loaded" in candidate:
+                parsed = candidate
+                break
+
+        if not parsed:
+            result.update(
+                ok=False,
+                status="error",
+                loaded=False,
+                active=False,
+                loader="rust",
+                reason=f"the Rust loader produced no JSON (exit {code}): {out[-200:]}",
+            )
+        else:
+            result.update(
+                ok=True,
+                status="active" if parsed.get("active") else "refused",
+                loaded=parsed.get("loaded"),
+                active=parsed.get("active"),
+                state_before=parsed.get("state_before"),
+                state_after=parsed.get("state_after"),
+                reason=parsed.get("reason") or "",
+                loader="rust",
+            )
+        report["sched_ext"] = result
+        # A refusal with the kernel's reason is a completed row. The row only
+        # fails when the loader could not report anything.
+        return bool(result.get("ok"))
+
     load = scheduler.load()
     result.update(
         ok=True,
@@ -529,6 +1389,7 @@ def check_sched_ext(report: dict) -> bool:
         active=load.get("active"),
         reason=load.get("reason") or "",
         counters=load.get("counters") or {},
+        loader="python",
     )
     report["sched_ext"] = result
     # A refusal is a completed row, not a failure: the kernel said no, and the
@@ -752,6 +1613,22 @@ def main() -> int:
         ("power_baremetal", lambda: check_power_baremetal(report)),
         ("vpower", lambda: check_vpower(report)),
         ("power", lambda: check_power(report)),
+        # The composition layer.
+        ("alignment", lambda: check_alignment(report)),
+        ("energy_attribution", lambda: check_energy_attribution(report)),
+        ("differential", lambda: check_differential(report)),
+        ("adversarial_induction", lambda: check_adversarial(report, args.run)),
+        ("failure_modes", lambda: check_failure_modes(report)),
+        ("deadline_inheritance", lambda: check_deadline_inheritance(report)),
+        ("scheduling_layers", lambda: check_scheduling_layers(report)),
+        ("negotiation", lambda: check_negotiation(report)),
+        ("replay", lambda: check_replay(report)),
+        ("self_overhead", lambda: check_self_overhead(report)),
+        ("discovery", lambda: check_discovery(report)),
+        # The survival layer.
+        ("upgrade_sim", lambda: check_upgrade_sim(report)),
+        ("upgrade_real", lambda: check_upgrade_real(report)),
+        ("lean_identity", lambda: check_lean_identity(report)),
         ("gates", lambda: check_gates(report, args.run)),
     ]
 

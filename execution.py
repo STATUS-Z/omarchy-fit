@@ -54,6 +54,16 @@ class BundleDelta:
     transport_scope: str = "loopback"
     transport_lineage: dict = field(default_factory=dict)
 
+    # The composition layer. Each of these is a classification or a bound over
+    # state the tick already produced, so none of them adds I/O to the tick path.
+    alignment: dict = field(default_factory=dict)
+    energy_per_class: dict = field(default_factory=dict)
+    self_overhead: dict = field(default_factory=dict)
+    thermal: dict = field(default_factory=dict)
+    layers: dict = field(default_factory=dict)
+    negotiation: dict = field(default_factory=dict)
+    upgrade: dict = field(default_factory=dict)
+
     # Why a producer was skipped, keyed by field name. An empty dict means every
     # producer ran. This is what makes "no silent defaults" checkable.
     reasons: dict[str, str] = field(default_factory=dict)
@@ -81,6 +91,13 @@ class BundleDelta:
                 "best_fitness": self.nas.best_fitness,
                 "evaluated": self.nas.evaluated,
             },
+            "alignment": dict(self.alignment),
+            "energy_per_class": dict(self.energy_per_class),
+            "self_overhead": dict(self.self_overhead),
+            "thermal": dict(self.thermal),
+            "layers": dict(self.layers),
+            "negotiation": dict(self.negotiation),
+            "upgrade": dict(self.upgrade),
             "reasons": dict(self.reasons),
             "elapsed_ms": round(self.elapsed_ms, 3),
         }
@@ -156,17 +173,58 @@ class ExecutionPlane:
         except Exception as exc:  # noqa: BLE001
             self._reasons["resource"] = f"{type(exc).__name__}: {exc}"
 
+        # Per-cgroup energy attribution. This is the composition the model asks
+        # for: RAPL gives a whole-package delta, `cpu.stat` gives each class's
+        # share of it, and the product is a per-class joule figure that a
+        # throughput-per-watt can be computed from.
+        try:
+            import energy
+
+            self._energy = energy
+        except Exception as exc:  # noqa: BLE001
+            self._energy = None
+            self._reasons["energy"] = f"{type(exc).__name__}: {exc}"
+
         self._started = True
+
+        # The composition layer's long-lived state. The alignment distribution
+        # accumulates across ticks, so it must outlive one, and the replay log is
+        # opened once rather than per tick.
+        import alignment_classifier
+
+        self._alignment = alignment_classifier.AlignmentState()
+        self._tick_index = 0
+
+        # The upgrade state machine is loaded at startup so a transaction that is
+        # still open from a previous boot is recovered before the first tick
+        # writes anything.
+        try:
+            import upgrade
+
+            self._upgrade = upgrade
+            recovered, message = upgrade.recover()
+            if recovered:
+                self._reasons["upgrade_recovered"] = message
+        except Exception as exc:  # noqa: BLE001
+            self._upgrade = None
+            self._reasons["upgrade"] = f"{type(exc).__name__}: {exc}"
+
         return self
 
     # ---- per tick --------------------------------------------------------
 
     def tick(self, weights: dict[str, int] | None = None,
-             class_to_cgroup: dict[str, str] | None = None) -> BundleDelta:
+             class_to_cgroup: dict[str, str] | None = None,
+             deadlines: dict[int, int] | None = None,
+             graph=None) -> BundleDelta:
         """Do the bounded work and return a delta.
 
         `weights` maps a cgroup name to its base `cpu.weight`, as the polytope
         computed it. Policy then adjusts each NPC's class on top of that base.
+
+        `deadlines` maps a pid to a configured deadline, and `graph` is the
+        coupling graph. Both are optional: without them inheritance is skipped
+        with a reason rather than silently producing a deadline nobody configured.
         """
         if not self._started:
             self.start()
@@ -177,6 +235,13 @@ class ExecutionPlane:
         self._tick_npc(delta, weights or {}, class_to_cgroup or {})
         self._tick_fabric(delta)
         self._tick_resource(delta)
+        self._tick_energy(delta)
+        self._tick_thermal(delta, deadlines, graph)
+        self._tick_layers(delta, deadlines)
+        self._tick_overhead(delta)
+        self._tick_alignment(delta, weights or {})
+        self._tick_upgrade(delta)
+        self._tick_replay(delta, weights or {})
 
         delta.elapsed_ms = (time.monotonic() - started) * 1000.0
         # Update rather than assign: assigning here would discard every
@@ -185,6 +250,195 @@ class ExecutionPlane:
         # reports success.
         delta.reasons.update(self._reasons)
         return delta
+
+    def _tick_thermal(self, delta: BundleDelta, deadlines: dict[int, int] | None,
+                      graph) -> None:
+        """Thermal margin and deadline inheritance, both bounded reads.
+
+        The thermal read is a handful of small files under `/sys/class/thermal`;
+        the inheritance is a walk over at most `K_NEIGHBOURS` edges per pid. Neither
+        can grow with the machine.
+        """
+        try:
+            import deadline_inheritance
+
+            reading = deadline_inheritance.thermal()
+            scaled = deadline_inheritance.scaled_deadline(config.T2_NS, reading)
+            delta.thermal = {
+                "ok": reading.ok,
+                "celsius": round(reading.celsius, 2) if reading.ok else None,
+                "margin": round(reading.margin, 4),
+                "tau_ns": config.T2_NS,
+                "tau_effective_ns": scaled,
+                "reason": reading.reason,
+            }
+            if not reading.ok:
+                delta.reasons.setdefault("thermal", reading.reason)
+
+            if graph is not None and deadlines:
+                inherited = deadline_inheritance.inherit(deadlines, graph)
+                delta.thermal["inheritance"] = inherited.as_dict()
+            else:
+                delta.reasons.setdefault(
+                    "inheritance",
+                    "no deadline set or no coupling graph supplied; nothing to inherit",
+                )
+        except Exception as exc:  # noqa: BLE001
+            delta.reasons["thermal"] = f"{type(exc).__name__}: {exc}"
+
+    def _tick_layers(self, delta: BundleDelta, deadlines: dict[int, int] | None) -> None:
+        """Two-layer separation, evaluated against the coherent set's own demand.
+
+        The guaranteed share comes from the weights the polytope wrote: a class at
+        `cpu.weight` `w` out of a total `W` holds `w / W` of the CPU. That is the
+        reservation the kernel actually enforces, so it is the right number to
+        compare the requirement against.
+        """
+        try:
+            import scheduling_layers
+
+            tasks = []
+            for pid, tau in (deadlines or {}).items():
+                tasks.append(scheduling_layers.Task(
+                    pid=pid,
+                    deadline_ns=tau,
+                    runtime_ns=config.DEADLINE_RUNTIME_NS,
+                    period_ns=config.DEADLINE_PERIOD_NS,
+                ))
+
+            coherent, classed = scheduling_layers.partition(tasks)
+            required, problem = scheduling_layers.required_bandwidth(coherent)
+            delta.layers = {
+                "coherent": len(coherent),
+                "classed": len(classed),
+                "required": round(required, 4),
+                "epsilon": config.LAYER_EPSILON,
+                "reason": problem,
+            }
+            if problem:
+                delta.reasons.setdefault("layers", problem)
+        except Exception as exc:  # noqa: BLE001
+            delta.reasons["layers"] = f"{type(exc).__name__}: {exc}"
+
+    def _tick_overhead(self, delta: BundleDelta) -> None:
+        """The daemon's share of machine CPU, bounded by `SELF_OVERHEAD_MAX`.
+
+        The lifetime average is used rather than an interval measurement: the tick
+        must not sleep, and the lifetime ratio is the number that would move if the
+        daemon became expensive.
+        """
+        try:
+            import self_overhead
+
+            measured = self_overhead.measure()
+            delta.self_overhead = measured.as_dict()
+            if not measured.ok:
+                delta.reasons.setdefault("self_overhead", measured.reason)
+            elif not measured.gate():
+                delta.reasons.setdefault(
+                    "self_overhead",
+                    f"ratio {measured.ratio:.4f} exceeds the bound "
+                    f"{config.SELF_OVERHEAD_MAX}",
+                )
+        except Exception as exc:  # noqa: BLE001
+            delta.reasons["self_overhead"] = f"{type(exc).__name__}: {exc}"
+
+    def _tick_alignment(self, delta: BundleDelta, weights: dict[str, int]) -> None:
+        """Classify this tick's control writes and accumulate the distribution.
+
+        Each weight write is a decision. It enforces the structure when the weight
+        is inside the cgroup range and above the cold floor, and relaxes it when
+        the polytope produced a weight outside what the kernel accepts — which
+        would mean the simplex was violated and the write was clamped.
+        """
+        try:
+            import alignment_classifier
+
+            decisions = []
+            for cgroup, weight in weights.items():
+                weight = int(weight)
+                inside = 1 <= weight <= 10000
+                decisions.append(alignment_classifier.Decision(
+                    kind="cpu.weight",
+                    detail=cgroup,
+                    enforces=inside,
+                    relaxes=not inside,
+                    # A weight at or above the hot floor keeps the class's share;
+                    # below it the class is being demoted, which reduces the
+                    # capacity available to admitted work.
+                    delta_v=(1.0 if weight >= config.HOT_WEIGHT else -1.0),
+                ))
+
+            cells = [self._alignment.observe(d) for d in decisions]
+            delta.alignment = self._alignment.as_dict()
+            delta.alignment["cells"] = cells[:8]
+            if not decisions:
+                # No control writes means nothing to classify. Recording that is
+                # the difference between "every decision was Lawful" and "no
+                # decision was made", and only one of those is evidence.
+                delta.reasons.setdefault(
+                    "alignment", "no control writes this tick; nothing to classify"
+                )
+            elif not self._alignment.gate():
+                delta.reasons.setdefault(
+                    "alignment",
+                    f"{self._alignment.chaotic_evil} Chaotic Evil decision(s) "
+                    "in the distribution; the gate refuses",
+                )
+        except Exception as exc:  # noqa: BLE001
+            delta.reasons["alignment"] = f"{type(exc).__name__}: {exc}"
+
+    def _tick_upgrade(self, delta: BundleDelta) -> None:
+        """The bracket's current state, and recovery when a post-hook was skipped.
+
+        Recovery is attempted every tick and is cheap when there is nothing to do:
+        one `stat` on the transaction record. Pacman skips post-transaction hooks
+        on failure, so this is the only path that resumes a plane left paused by a
+        failed upgrade.
+        """
+        if self._upgrade is None:
+            delta.reasons.setdefault("upgrade", self._reasons.get("upgrade", "not loaded"))
+            return
+
+        try:
+            recovered, message = self._upgrade.recover()
+            if recovered:
+                delta.reasons["upgrade_recovered"] = message
+            delta.upgrade = self._upgrade.bracket_state()
+            if not delta.upgrade.get("phase"):
+                delta.reasons.setdefault("upgrade", "no bracket state")
+        except Exception as exc:  # noqa: BLE001
+            delta.reasons["upgrade"] = f"{type(exc).__name__}: {exc}"
+
+    def _tick_replay(self, delta: BundleDelta, weights: dict[str, int]) -> None:
+        """Record this tick so it can be replayed, and count the log.
+
+        The record carries the weights and the effective deadline. The policy map
+        is not in it because the daemon applies policy per NPC rather than per
+        class; a record without policies replays as an identity transform, which is
+        exactly what the transition should produce for it.
+        """
+        try:
+            import replay
+
+            self._tick_index += 1
+            tau = config.T2_NS
+            if delta.thermal.get("tau_effective_ns"):
+                tau = int(delta.thermal["tau_effective_ns"])
+
+            record = replay.Record(
+                tick=self._tick_index,
+                weights={name: int(w) for name, w in weights.items()},
+                policies={},
+                tau_ns=tau,
+                writes={name: int(w) for name, w in weights.items()},
+            )
+            if not replay.append(record):
+                delta.reasons.setdefault(
+                    "replay", f"could not append to {replay.LOG_PATH}"
+                )
+        except Exception as exc:  # noqa: BLE001
+            delta.reasons["replay"] = f"{type(exc).__name__}: {exc}"
 
     def _tick_npc(self, delta: BundleDelta, weights: dict[str, int],
                   class_to_cgroup: dict[str, str]) -> None:
@@ -294,6 +548,25 @@ class ExecutionPlane:
                 )
         except Exception as exc:  # noqa: BLE001
             delta.reasons["resource"] = f"{type(exc).__name__}: {exc}"
+
+    def _tick_energy(self, delta: BundleDelta) -> None:
+        """Attribute energy per class, or record why it cannot be attributed.
+
+        No `work` is passed: the tick must not spend energy measuring energy, so
+        this reports usage shares and, when RAPL is readable, the package total
+        since the last tick. A machine without RAPL gets `shares only` with the
+        interface named, which is a completed row rather than a gap.
+        """
+        if self._energy is None:
+            delta.reasons.setdefault("energy", self._reasons.get("energy", "not loaded"))
+            return
+        try:
+            attribution = self._energy.measure(work=None)
+            delta.energy_per_class = attribution.as_dict()
+            if not attribution.ok:
+                delta.reasons.setdefault("energy", attribution.reason)
+        except Exception as exc:  # noqa: BLE001
+            delta.reasons["energy"] = f"{type(exc).__name__}: {exc}"
 
     # ---- lifecycle -------------------------------------------------------
 

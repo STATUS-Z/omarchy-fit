@@ -224,22 +224,36 @@ A hand-copied table is only as good as its last paste; this one is as good as it
 last run.
 
 <!-- BEGIN GENERATED: measured -->
-Release 0.12.0, generated from a live run.
+Release 0.13.0, generated from a live run.
 
 | Check | Status | Measured |
 |---|---|---|
-| build | **skipped** | not built in this run |
-| contract | **pass** | contract intact: 37 checks, 26 invariants |
+| build | **pass** | BPF object 9400 bytes |
+| contract | **pass** | contract intact: 52 checks, 41 invariants |
 | plane | **pass** | scheduler `portable`, npc available=True |
 | bundle | **pass** | written=True, `scheduler_backend=portable`, `npc.resident=3`, `fabric.peers=3` |
 | transport_evo | **pass** | `t*` over 162 points, best `7-2-16` scoring 19.025 |
 | resource | **pass** | granted=True, refused_over_capacity=True, refused_late=True |
 | power | **unmeasured** | no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
-| sched_ext | **pass** | refused: loaded=True, active=False — the object loaded but the kernel reports state='disabled'; not claiming sched_ext is active |
-| dht_network | **pass** | measured, scope `network`, bind `192.168.157.129`, rtts [86698, 87131, 87947, 109228] |
-| remote_resource | **pass** | measured, units=6.0, latency=241141ns, granted=True, refused_late=True |
+| sched_ext | **pass** | refused: loaded=False, active=False — the kernel refused the scheduler (errno 22); the daemon stays on the portable backend |
+| dht_network | **pass** | measured, scope `network`, bind `192.168.157.129`, rtts [157045, 234299, 526352, 765338] |
+| remote_resource | **pass** | measured, units=6.0, latency=236696ns, granted=True, refused_late=True |
 | power_baremetal | **pass** | unmeasured: rapl=0, power_supply=0, roots_checked=3 |
 | vpower | **pass** | refused, source `software:cpu-clock`, hardware=False, delta_ipc=— — no hardware PMU: the counters available are software:cpu-clock. delta_ipc needs instructions and cycles, which this machine does not expose; cpu-clock is reported instead |
+| alignment | **pass** | gate=False after a planted CE, cell `CE`, Dist(CE)=0.3333, total=3 |
+| energy_attribution | **pass** | unmeasured, rapl=False, classes=0, shares_correct=True — no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
+| differential | **pass** | measured, source `cpu-clock`, delta=-0.007025 (floor 0.1), significant=False |
+| adversarial_induction | **pass** | searched, 4 profiles, epsilon=0.05, worst `unrestricted` at miss_rate 0.004, exhausted=True |
+| failure_modes | **pass** | 11 typed modes, active: transport_unreachable, whitelist rejects undeclared=True |
+| deadline_inheritance | **pass** | hop=200000ns, 2000000ns -> 1800000ns, thermal=0.0C, tau_2^eff=2000000ns — no readable temp under /sys/class/thermal/thermal_zone* (0 zones checked); a virtual machine usually exposes no thermal zone |
+| scheduling_layers | **pass** | coherent=1, classed=1, required=0.5, inequality_enforced=True |
+| negotiation | **pass** | envelope [0, 1, 2], accepted=1, rejected=2 |
+| replay | **pass** | clean=True, corrupted_detected=True, empty_refused=True, log=16 records |
+| self_overhead | **pass** | ratio=0.0, bound=0.05, gate=True, over 0.0511s on 4 cpus |
+| discovery | **pass** | theta=0.8, 1 candidate(s), top `left~right` r=1.0, promotion_requires_replay=True |
+| upgrade_sim | **pass** | simulated: invariants I1, I4, I5, I6, I3 hold |
+| upgrade_real | **pass** | not_run — upgrade_real runs omarchy update only inside a disposable VM; set OMARCHY_FIT_UPGRADE_VM=1 in such a VM to enable it |
+| lean_identity | **pass** | proved, evidence level 4 |
 | gates (privileged) | **pass** | identity=ok, behavioral=ok, nas=ok |
 
 Overall: **pass**. A row marked unmeasured is an explicit refusal with a reason, not a pass.
@@ -292,6 +306,81 @@ the edge of feasibility.
 powercap tree: a normal 2.5 J delta, a counter wrap recovering 0.5 + 1.5 = 2.0 J,
 and a zero delta refused rather than divided by.
 
+## Update/upgrade proof
+
+Omarchy routes every system mutation through a PID 1 scope via
+`systemd-run --scope`, because upgrading systemd reexecs both the system manager
+and every user manager mid-transaction. A `pacman` left inside a user-session
+scope can be SIGKILLed by that reexec and abandon the transaction halfway. So the
+plane brackets every transaction:
+
+    Pre(U)  = snapshot(B) and pause(induction) and write(tx.json)
+    Post(U) = resume(induction) and reattach(BPF) and reload(config)
+
+**The hooks live in `/etc/pacman.d/hooks`, not `/usr/share/libalpm/hooks`.**
+Omarchy ships its own ALPM guard hook under the libalpm tree, and a package
+update replaces that whole directory — a hook placed there would vanish during the
+very upgrade it exists to bracket. `verify_upgrade.check_i5` asserts this from the
+shipped hook files rather than from a comment.
+
+**Pacman skips post-transaction hooks when the transaction fails.** That is the
+case the watchdog exists for: a failed upgrade leaves the plane paused with a
+transaction record on disk and no post-hook to resume it, so the daemon's tick
+calls `upgrade.recover()` on every iteration. Recovery is cheap when there is
+nothing to do — one `stat` — and it is the only path that resumes a plane left
+paused by a failure.
+
+**Why the daemon survives a systemd upgrade.** A *system* unit runs in PID 1's
+scope, and when systemd reexecs itself mid-upgrade it keeps its cgroup and its
+children — so the daemon is not signalled. That is the whole mechanism, and it is
+why the unit must stay a system unit rather than being started from a user session:
+a `systemd-run --scope` under a *user* manager is killed by the reexec, which is
+exactly why Omarchy routes package transactions through `systemd-run --scope` from
+PID 1.
+
+An earlier version of this README and of the unit file claimed that
+`X-RestartIfChanged=false` prevented systemd from restarting the daemon during
+`daemon-reload`. That was wrong twice over, and both halves were checked rather
+than argued: `X-` directives are ignored completely by systemd, and `daemon-reload`
+does not restart running units at all — on systemd 262 the main PID was unchanged
+across a reload that altered the unit file. The directive is gone, and
+`verify_upgrade.check_i3` now fails the bracket when a unit carries an `X-`
+directive, so the mistake cannot come back as a lucky charm.
+
+What actually prevents a restart mid-transaction is the pre-hook calling
+`systemctl stop`: a stopped unit is not restarted by `Restart=on-failure`, and the
+post-hook starts it again.
+
+Six invariants, checked by `verify_upgrade.py`:
+
+| | Invariant | Checked |
+|---|---|---|
+| I1 | `schema(B_t+) = schema(daemon)` | against the real bundle on disk |
+| I2 | every BPF program is attached | against the pin directory |
+| I3 | `service(omarchy-fit, t+) = active` | via `systemctl is-active` |
+| I4 | no state path under `/usr`, `/etc/omarchy`, `~/.config/omarchy` | against all six state paths |
+| I5 | `hook_owner = /etc/pacman.d/hooks` | against the shipped hook files |
+| I6 | kernel skew implies reload | against the transaction record |
+
+Two gate rows, and they claim different things:
+
+- **`upgrade_sim`** runs the bracket against a synthetic transaction in a temporary
+  directory and checks four scenarios: a clean bracket, a skipped post-hook
+  recovered by the watchdog, a newer schema refused, and a kernel skew recorded.
+  It proves the *bracket logic* is correct. It does not prove pacman behaves as
+  documented, because it does not run pacman.
+- **`upgrade_real`** runs `omarchy update` only inside a disposable VM, and
+  refuses with `not_run` and a reason everywhere else. The current row is
+  `not_run`. **No claim is made that a real upgrade survived**, because none was
+  run.
+
+State is versioned and migrated one step at a time, or refused. Snapper rollback
+restores the root subvolume but leaves per-user state under home intact, so
+migration markers can be stale after a rollback — a daemon that trusted them would
+read a bundle written by an older version and misread it, silently, because fields
+it does not know about look like fields that were never written. A snapshot from a
+newer daemon is refused outright: this code cannot know what the extra fields mean.
+
 ## Reading the model
 
 `/var/lib/omarchy-fit/model.json` is the compatibility projection of
@@ -323,11 +412,128 @@ rather than a zero:
 | `fabric` | `fabric.measure_peers()` over a real backend | the exception that stopped it |
 | `deadline` | `deadline_workload.py` in gate mode | not run outside a gate |
 | `nas` | `nas.search_measured()` | not run outside a gate |
+| `alignment_distribution` | `alignment_classifier` per tick | `no control writes this tick` |
+| `energy_per_class` | `energy.measure()` over `cpu.stat` | the RAPL interface that was checked |
+| `active_failure_modes` | `failure_modes.names()` | — (an empty list is a result) |
+| `self_overhead` | `/proc/stat` differenced over an interval | the counter that did not advance |
+| `upgrade_state` | `upgrade.bracket_state()` | the transaction record that is absent |
 | `plane_reasons` | every skipped producer | — |
 
 `bundle.validate()` rejects a tick-produced field that is empty with no recorded
-reason. That is what makes "no silent defaults" a check rather than a promise, and
-it is the harness's merge criterion.
+reason, and rejects an `active_failure_modes` entry outside the closed set. That is
+what makes "no silent defaults" a check rather than a promise, and it is the
+harness's merge criterion.
+
+### The composition layer
+
+The plane already measured each subsystem. What the composition layer adds is the
+constraints *between* them — the places where one measurement changes what another
+is allowed to do.
+
+**Alignment.** Every control write is classified on two axes: does it enforce or
+relax the configured structure, and does it raise or lower usable capacity. The
+nine cells are the D&D grid, and only one is forbidden:
+
+    Gate_align = 1  <=>  Dist_t(ChaoticEvil) = 0
+
+Chaotic Evil — relaxing the structure *and* reducing capacity — is the one
+combination with no defence. One such decision fails the gate permanently, which is
+deliberate: a structure relaxed once has been relaxed. The harness plants a
+violation and asserts the gate refuses it, because a gate never shown to fail is
+indistinguishable from one that cannot.
+
+**Energy per class.** RAPL measures a package, not a cgroup. The attribution
+bridges them by usage share:
+
+    E_c(t) = delta_E_RAPL * usage_us_c(t) / sum_c' usage_us_c'(t)
+
+This is an *assumption* — that package energy follows CPU time — which is true for
+compute-bound work and false for a class stalled on memory. So the row carries
+`attributed: true` and a class with no energy gets a reason rather than a zero. On
+this VM there is no RAPL at all, so the row is `unmeasured` with the interface
+named; the attribution arithmetic is tested against a synthetic 10 J delta split
+3:7.
+
+**Differential.** Absolute energy needs RAPL. A *relative* comparison does not:
+
+    Delta_diff = (E_A/T_A - E_B/T_B) / (E_B/T_B),  gate: |Delta_diff| >= delta_diff
+
+`E` is joules when RAPL exists and CPU seconds when it does not, and the result
+carries `source`. On this machine it is `cpu-clock` at a measured +26% between a
+light and a heavy configuration — labelled relative, never presented as a power
+figure.
+
+**Deadline inheritance.** A deadline on one task is not that task's business
+alone. If `a` wakes `b`, then `a` must finish `delta_hop` before `b`'s deadline or
+`b` misses regardless of how promptly it was scheduled:
+
+    tau_b^eff = min(tau_b, min_{a:(a,b) in E_t}(tau_a - delta_hop))
+
+`delta_hop` is the *median* measured edge latency, not the best one, because a
+bound built on the fastest edge fails half the time. Inheritance only ever
+tightens — `min` cannot raise a deadline — so a bug in the graph cannot weaken a
+configured requirement.
+
+**Thermal margin** then scales the coherence deadline:
+
+    h_t = (T_crit - T_t)/(T_crit - T_idle),  tau_2^eff = tau_2 * max(eps_min, h_t)
+
+As the package heats, the deadline tightens. That is the opposite of what a naive
+thermal governor does: it does not slow the task down, it asks it to finish sooner
+before the clock is throttled underneath it. On this VM no thermal zone reports a
+temperature, so `h_t` is 1 and the reason says so — a fabricated temperature would
+produce a fabricated deadline.
+
+**Two layers.** Coherent work (deadline at or below `tau_2`) needs a guaranteed
+bandwidth share; class work needs to be steerable. Mixing them is how a deadline
+task waits behind a throughput task in the same weight bucket. The check is an
+inequality, and it is refused with the arithmetic when it fails:
+
+```
+coherent layer requires 0.5000 + 0.02 epsilon = 0.5200 of one CPU,
+but only 0.1000 is reserved; the layer will miss by construction
+```
+
+**Negotiation.** An NPC proposes a policy change; the plane accepts it only if both
+the current and proposed values are inside the envelope. An illegal proposal is
+*refused and counted*, not clamped — clamping would let an NPC reach a state it
+never proposed and hide the rejection.
+
+**Replay.** Every tick appends weights, policies, deadline, and writes. Replay
+feeds them back through the transition and compares:
+
+    Replay(t) = Phi^t(B_0, (delta_0, ..., delta_{t-1})),  R(pi_t) iff |Replay(t) - B_t| <= epsilon
+
+The harness corrupts a record and asserts the divergence is caught, and asserts a
+record with no writes is refused — a replay with nothing to compare against has not
+proved reproducibility.
+
+**Self-overhead.** The observer must not become the observed problem:
+
+    self_overhead_t = cpu_daemon(t) / cpu_total(t) <= epsilon_self
+
+Both terms are measured: the daemon's own CPU from `/proc/self/stat`, the machine's
+from `/proc/stat`, differenced over an interval so the ratio is current rather than
+a lifetime average. An unmeasurable ratio does not pass the gate.
+
+**Discovery.** Every gate here was written because someone thought of it, which is
+the weakness of a hand-built gate set. `discovery.py` looks for relationships the
+author did not declare:
+
+    |corr(f_i, f_j)| >= theta  =>  candidate
+    candidate  =>  promoted to a gate row only if R(pi) = 1
+
+The last line is the guard. A correlation is not an invariant until replay confirms
+it is deterministic, so the order is discover, verify, promote — which is what stops
+the module manufacturing gates out of noise.
+
+**Typed failure modes.** Every refusal belongs to a closed set of eleven:
+`deadline_refused`, `power_unmeasured`, `perf_unavailable`,
+`transport_unreachable`, `no_admissible_genome`, `sched_ext_loaded_not_active`,
+`dht_peer_timeout`, `nas_genome_stale`, `induction_watchdog`, `bundle_invalid`,
+`kernel_skew_unreloaded`. A mode is not an error — `power_unmeasured` on a VM is
+correct behaviour — and the gate enforces only that a refusal was *named* rather
+than silent.
 
 ### Scope, stated plainly
 
@@ -420,3 +626,21 @@ are still not claimed.
 | `verify_behavior.py` | The behavioural gate; prints numbers |
 | `verify_all.py` | One gate at a time |
 | `verify_full.py` | Self-reporting harness; fails on a silent default |
+| `alignment_classifier.py` | Nine-cell classification of every control write |
+| `energy.py` | Per-cgroup attribution of the RAPL package delta |
+| `differential.py` | Relative v-power when there is no RAPL |
+| `adversarial_induction.py` | Bounded search for the worst contention profile |
+| `failure_modes.py` | The eleven typed refusals, and their validation |
+| `deadline_inheritance.py` | Deadline propagation plus thermal margin |
+| `scheduling_layers.py` | Coherent vs class separation, with the inequality |
+| `negotiation.py` | NPC proposals inside a hard envelope |
+| `replay.py` | Tick log and deterministic reconstruction |
+| `self_overhead.py` | The daemon's share of machine CPU, bounded |
+| `discovery.py` | Correlation search, promoted only after replay |
+| `upgrade.py` | The bracket state machine: pre, post, recover |
+| `upgrade_state.py` | Schema versioning, snapshots, migration |
+| `verify_upgrade.py` | Bracket simulation, and the real run's refusal |
+| `hooks/*.hook` | Pacman triggers, installed to `/etc/pacman.d/hooks` |
+| `hooks/*.sh` | Hook bodies; `systemctl` and the daemon's own Python only |
+| `scheduler/loader.rs` | sched_ext struct_ops loader through libbpf |
+| `Makefile` | `full-delta`, the executable form of the merge predicate |

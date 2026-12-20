@@ -4,3 +4,4 @@ bpf/include/vmlinux.h
 *.o
 bpf/npc.o
 monitor/target/
+scheduler/target/

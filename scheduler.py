@@ -163,7 +163,16 @@ def describe() -> dict:
 # sysfs state file, because `state: disabled` with `enable_seq: 0` means no
 # scheduler has ever loaded and a reader deserves to know that.
 
-SCHED_EXT_OBJECT = "/usr/local/lib/omarchy-fit/bpf/sched_ext.bpf.o"
+# The object `bpf/build.sh` actually produces. It used to be named
+# `sched_ext.bpf.o` here while the build wrote `npc-sched_ext.o`, so the loader
+# looked for a file the build never made and silently tested whatever stale object
+# happened to be sitting at the old path. That object was an earlier build with no
+# `scx_bpf_dispatch` reference, so it loaded and never activated — which read as a
+# benign refusal and hid the fact that the real program was never tried.
+SCHED_EXT_OBJECT = "/usr/local/lib/omarchy-fit/bpf/npc-sched_ext.o"
+# The path an older install used, kept only so the loader can report that a stale
+# object is present rather than silently ignoring it.
+SCHED_EXT_LEGACY = "/usr/local/lib/omarchy-fit/bpf/sched_ext.bpf.o"
 STATS_MAP_PIN = "/sys/fs/bpf/omarchy-fit/scx_stats"
 
 

@@ -5,7 +5,7 @@ daemon may only move a workload between the admitted set and the rest; it may
 never invent a class it has not observed.
 """
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 CG_ROOT = "/sys/fs/cgroup/omarchy-fit"
 STATE = "/var/lib/omarchy-fit"
@@ -87,3 +87,64 @@ NAS_DECODER_PRUNING = (0.0, 0.25, 0.5)
 NAS_NPC_POLICY = (0, 1, 2)
 NAS_HARDWARE_BUDGET = 512 * 1024 * 1024
 NAS_ACC_FLOOR = 0.9
+
+# ---- composition layer ----------------------------------------------------
+# The constants the alignment, differential, thermal, replay, and discovery
+# modules read. Each is a bound rather than a preference: a value outside its
+# bound is a failure the gate reports, not a setting a caller may tune.
+
+# Differential v-power. Two configurations are compared by energy per unit time;
+# a relative difference below this is indistinguishable from noise on a machine
+# whose only clock is SOFTWARE cpu-clock.
+DIFF_DELTA = 0.10                # |delta_diff| must reach this to be a result
+DIFF_WINDOW_MS = 300             # each configuration's measurement window
+
+# Adversarial induction. The search maximises the deadline miss rate over the
+# profile space; the gate passes only when even the worst profile stays under
+# the epsilon. Bounded twice so a search cannot become a permanent slowdown.
+ADV_EPSILON = 0.05               # miss rate the worst profile may not exceed
+ADV_MAX_ITERATIONS = 24          # profiles evaluated per search
+ADV_MAX_SECONDS = 60.0           # wall-clock cap for the whole search
+
+# Thermal margin. h_t scales the coherence deadline down as the package
+# approaches T_crit, so a hot machine tightens rather than misses.
+THERMAL_ZONE_GLOB = "/sys/class/thermal/thermal_zone*"
+THERMAL_CRIT_C = 100.0           # T_crit when the zone does not report one
+THERMAL_IDLE_C = 45.0            # T_idle used for the margin denominator
+THERMAL_EPS_MIN = 0.25           # deadline never tightens below this fraction
+
+# Deadline inheritance through the coupling graph. delta_hop is subtracted per
+# edge; when the graph has no measured edge latency the median falls back to
+# this, which is one tick's worth of scheduling delay.
+HOP_DELTA_NS = 200_000
+
+# Two-layer separation. The coherent set is guaranteed a bandwidth share; the
+# epsilon is headroom so the inequality is strict rather than satisfied by
+# rounding.
+LAYER_EPSILON = 0.02
+
+# Self-overhead. The daemon may not consume more than this fraction of the
+# machine's CPU while measuring it.
+SELF_OVERHEAD_MAX = 0.05
+
+# Replay. A reconstructed tick must match the recorded one within this bound on
+# every numeric field, or the tick log is not a replay.
+REPLAY_EPSILON = 1e-6
+
+# Correlation discovery. A feature pair whose absolute correlation reaches this
+# is a candidate invariant and is promoted to a gate row.
+DISCOVERY_THETA = 0.8
+DISCOVERY_MIN_SAMPLES = 16
+
+# ---- survival layer -------------------------------------------------------
+# The upgrade bracket. State lives outside every path an Omarchy package owns,
+# so an upgrade cannot overwrite the record it is supposed to preserve.
+UPGRADE_STATE = "/var/lib/omarchy-fit/upgrade"
+TX_RECORD = "/run/omarchy-fit/tx.json"
+TX_LOCK = "/run/omarchy-fit/tx.lock"
+PACMAN_LOCK = "/var/lib/pacman/db.lck"
+HOOK_DIR = "/etc/pacman.d/hooks"
+HOOK_LIB = "/usr/local/lib/omarchy-fit"
+# The state schema. Bumped whenever Bundle gains a field, so a daemon reading a
+# snapshot written by an older version knows to migrate rather than misread.
+STATE_SCHEMA = 1

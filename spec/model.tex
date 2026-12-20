@@ -27,3 +27,107 @@ s_t &= \mathrm{sched\_ext\_active}(\mathcal{T}_t) \;\lor\; \mathrm{portable}, \\
 \Delta\mathrm{bw} &= \mathrm{bw}_{\mathrm{draw}} - \mathrm{bw}_{\mathrm{local}} \ge \delta_{\mathrm{vpower}}, \\
 \mathrm{Obs}(C_t) &\cap \mathrm{Payload}(\mathcal{T}_t) = \emptyset.
 \end{aligned}
+
+% ---- the composition layer ------------------------------------------------
+\begin{aligned}
+\mathrm{Align}_I(\Delta_t)&\in\{-1,0,+1\},\\
+\mathsf{Law}(\Delta_t)&\equiv \text{enforces configured structure},\\
+\mathsf{Chaos}(\Delta_t)&\equiv \text{relaxes configured structure},\\
+\mathsf{Good}(\Delta_t)&\equiv \Delta V(\Delta_t)>0,\\
+\mathsf{Evil}(\Delta_t)&\equiv \Delta V(\Delta_t)<0,\\
+\mathrm{Cell}(\Delta_t)&\in\{\mathrm{LG},\mathrm{NG},\mathrm{CG},\mathrm{LN},\mathrm{TN},\mathrm{CN},\mathrm{LE},\mathrm{NE},\mathrm{CE}\},\\
+\mathrm{Dist}_t(x)&=\frac{|\{s\le t:\mathrm{Cell}(\Delta_s)=x\}|}{t},\\
+\mathrm{Gate}_{\mathrm{align}}&=1\;\Longleftrightarrow\;\forall x\in\mathrm{ChaoticEvil}:\mathrm{Dist}_t(x)=0.
+\end{aligned}
+
+\begin{aligned}
+E_c(t)&=\Delta E_{\mathrm{RAPL}}\cdot\frac{\mathrm{usage\_us}_c(t)}{\sum_{c'}\mathrm{usage\_us}_{c'}(t)},\\
+\mathrm{throughput\_per\_watt}_c&=\frac{\mathrm{units}_c}{E_c},\\
+\mathrm{Gate}_{\mathrm{energy}}&=1\;\Longleftrightarrow\;\forall c:E_c(t)\neq\bot\;\lor\;\mathrm{reason}_c\neq\bot.
+\end{aligned}
+
+\begin{aligned}
+\Delta_{\mathrm{diff}}&=\frac{E_{\mathrm{cfg}\,A}/T_A-E_{\mathrm{cfg}\,B}/T_B}{E_{\mathrm{cfg}\,B}/T_B},\\
+\mathrm{AT}_{\mathrm{diff}}&=|\Delta_{\mathrm{diff}}|\ge\delta_{\mathrm{diff}}.
+\end{aligned}
+
+\begin{aligned}
+\sigma^{\star}&=\arg\max_{\sigma\in\Sigma_{\mathrm{ind}}}\mathrm{miss\_rate}(\pi_{\mathrm{deadline}},\sigma),\\
+\mathrm{Gate}_{\mathrm{adv}}&=1\;\Longleftrightarrow\;\mathrm{miss\_rate}(\sigma^{\star})\le\varepsilon.
+\end{aligned}
+
+\begin{aligned}
+\tau_b^{\mathrm{eff}}&=\min\Bigl(\tau_b,\min_{a:(a,b)\in E_t}(\tau_a-\delta_{\mathrm{hop}})\Bigr),\\
+\delta_{\mathrm{hop}}&=\mathrm{median}\{\ell(a,b):(a,b)\in E_t\},\\
+h_t&=\frac{T_{\mathrm{crit}}-T_t}{T_{\mathrm{crit}}-T_{\mathrm{idle}}},\\
+\tau_2^{\mathrm{eff}}&=\tau_2\cdot\max(\epsilon_{\min},h_t).
+\end{aligned}
+
+\begin{aligned}
+\mathcal{S}_{\mathrm{coh}}&=\{\text{tasks with }L(a)\le\tau_2\},\\
+\mathcal{S}_{\mathrm{class}}&=\{\text{tasks without hard deadline}\},\\
+\mathrm{bandwidth}(\mathcal{S}_{\mathrm{coh}})&\ge\frac{\sum_{a\in\mathcal{S}_{\mathrm{coh}}}\mathrm{runtime}(a)}{\sum_{a\in\mathcal{S}_{\mathrm{coh}}}\mathrm{period}(a)}+\epsilon.
+\end{aligned}
+
+\begin{aligned}
+\mathrm{propose}_t(\alpha)&=\Delta\pi_\alpha,\\
+\mathrm{accept}_t(\Delta\pi)&\;\Longleftrightarrow\;\forall s\in\mathrm{dom}(\Delta\pi):\Delta\pi(s)\in\mathcal{E},\\
+\pi_{t+1}(\alpha)&=\pi_t(\alpha)+\mathrm{accept}_t(\mathrm{propose}_t(\alpha)).
+\end{aligned}
+
+\begin{aligned}
+\mathrm{Replay}(t)&=\Phi^t(\mathcal{B}_0,(\Delta_0,\dots,\Delta_{t-1})),\\
+R(\pi_t)&\;\Longleftrightarrow\;|\mathrm{Replay}(t)-\mathcal{B}_t|\le\varepsilon.
+\end{aligned}
+
+\begin{aligned}
+\mathrm{self\_overhead}_t&=\frac{\mathrm{cpu\_usage}_{\mathrm{daemon}}(t)}{\mathrm{cpu\_usage}_{\mathrm{total}}(t)},\\
+\mathrm{Gate}_{\mathrm{self}}&=1\;\Longleftrightarrow\;\mathrm{self\_overhead}_t\le\varepsilon_{\mathrm{self}}.
+\end{aligned}
+
+\begin{aligned}
+\mathrm{corr}(f_i,f_j)&=\frac{\mathrm{Cov}(f_i,f_j)}{\sigma(f_i)\sigma(f_j)},\\
+|\mathrm{corr}|\ge\theta&\Longrightarrow\mathrm{candidate\_invariant}(f_i,f_j),\\
+\mathrm{candidate\_invariant}(f_i,f_j)&\Longrightarrow\text{promote if }R(\pi)=1.
+\end{aligned}
+
+\begin{aligned}
+\mathcal{F}&=\{\mathrm{deadline\_refused},\mathrm{power\_unmeasured},\mathrm{perf\_unavailable},\mathrm{transport\_unreachable},\mathrm{no\_admissible\_genome},\mathrm{sched\_ext\_loaded\_not\_active},\mathrm{dht\_peer\_timeout},\mathrm{nas\_genome\_stale},\mathrm{induction\_watchdog},\mathrm{bundle\_invalid},\mathrm{kernel\_skew\_unreloaded}\},\\
+\mathrm{active\_modes}(t)&=\{f\in\mathcal{F}:\mathrm{predicate}_f(\mathcal{B}_t)=1\}.
+\end{aligned}
+
+% ---- the survival layer ---------------------------------------------------
+\begin{aligned}
+\mathsf{U}&:\mathcal{B}_{t^-}\times\mathcal{U}_t\to\mathcal{B}_{t^+},\\
+\mathcal{B}_{t^+}&=\Psi_U(\mathcal{B}_{t^-},U_t),\\
+\langle\mathcal{B}\rangle_U&=(\mathrm{Pre}(U),\mathcal{B},\mathrm{Post}(U)),\\
+\mathrm{Pre}(U)&:\mathrm{snapshot}(\mathcal{B})\land\mathrm{pause}(\mathrm{induction})\land\mathrm{write}(\mathrm{tx.json}),\\
+\mathrm{Post}(U)&:\mathrm{resume}(\mathrm{induction})\land\mathrm{reattach}(\mathrm{BPF})\land\mathrm{reload}(\mathrm{config}).
+\end{aligned}
+
+\begin{aligned}
+\mathcal{I}_{\mathrm{upg}}&=\{I_{\mathrm{upg},1},\dots,I_{\mathrm{upg},6}\},\\
+I_{\mathrm{upg},1}&:\mathrm{schema}(\mathcal{B}_{t^+})=\mathrm{schema}(\mathrm{daemon}),\\
+I_{\mathrm{upg},2}&:\forall p\in\mathrm{BPF}:\mathrm{attached}(p,t^+),\\
+I_{\mathrm{upg},3}&:\mathrm{service}(\mathrm{omarchy\text{-}fit},t^+)=\mathrm{active},\\
+I_{\mathrm{upg},4}&:\mathrm{state\_path}\notin\{\mathrm{/usr},\mathrm{/etc/omarchy},\mathrm{\sim/.config/omarchy}\},\\
+I_{\mathrm{upg},5}&:\mathrm{hook\_owner}=\mathrm{/etc/pacman.d/hooks},\\
+I_{\mathrm{upg},6}&:\mathrm{kernel\_skew}(t^-,t^+)\Longrightarrow\mathrm{Reload}(\mathrm{BPF},\mathrm{sched\_ext},\mathrm{monitor}).
+\end{aligned}
+
+\begin{aligned}
+\neg\mathrm{Post}(U)&\Longrightarrow\mathrm{Recover}(\mathcal{B})=\mathrm{Watchdog}(\mathcal{B}_{t^-},U_t),\\
+\mathrm{Gate}_{\mathrm{recover}}&=1\;\Longleftrightarrow\;\mathrm{Recover}(\mathcal{B})\models\mathcal{I}_{\mathrm{hard}}.
+\end{aligned}
+
+\begin{aligned}
+\mathrm{Compatible}(d,s)&\;\Longleftrightarrow\;\mathrm{schema}(d)=\mathrm{schema}(s)\lor\mathrm{migrate}(s,\mathrm{schema}(d)),\\
+\mathrm{migrate}&:\mathrm{State}_{v}\to\mathrm{State}_{v+1},\\
+\mathrm{Refuse}_{\mathrm{skew}}&=1\;\Longleftrightarrow\;\neg\mathrm{Compatible}(d,s).
+\end{aligned}
+
+\begin{aligned}
+\mathrm{Gate}_{\mathrm{upg}}&=1\;\Longleftrightarrow\;\mathrm{UpgradeProof}(U_t)=1,\\
+\mathrm{UpgradeProof}(U_t)&=1\;\Longleftrightarrow\;\Psi_U(\mathcal{B}_{t^-},U_t)\models\mathcal{I}_{\mathrm{upg}},\\
+\mathrm{Merge}(\mathrm{PR})&=1\;\Longleftrightarrow\;\mathrm{Gate}_{\mathrm{upg}}=1\land\mathrm{NoSilentDefaults}=1.
+\end{aligned}

@@ -1,23 +1,50 @@
 [Unit]
 Description=Omarchy workload fit
 Documentation=https://github.com/STATUS-Z/omarchy-fit
-After=multi-user.target
+# local-fs.target rather than multi-user.target: the daemon writes to
+# /var/lib/omarchy-fit and reads /sys/fs/cgroup, both of which exist before
+# multi-user is reached. Waiting for multi-user would delay the plane's start
+# behind every other unit for no benefit.
+After=local-fs.target
+Wants=local-fs.target
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 /usr/local/lib/omarchy-fit/fitd.py
+# A pre-start that records the kernel the BPF objects were built against, so a
+# skew is detectable after the fact rather than only at the next upgrade.
+ExecStartPre=/bin/sh -c 'mkdir -p /var/lib/omarchy-fit && uname -r > /var/lib/omarchy-fit/kernel-at-start'
 Restart=on-failure
-RestartSec=2
-# Writes cgroup controls and reads pagemap/kpageflags, so it stays root.
+RestartSec=5
+# Why this unit survives a systemd upgrade, stated correctly:
+#
+# A *system* unit runs in PID 1's scope. When systemd reexecs itself mid-upgrade,
+# it keeps its cgroup and its children, so this process is not signalled. That is
+# the whole mechanism, and it is why the unit must stay a system unit rather than
+# being started from a user session: a `systemd-run --scope` under a user manager
+# *is* killed by the reexec, which is exactly why Omarchy routes package
+# transactions through `systemd-run --scope` from PID 1.
+#
+# An earlier version of this file carried `X-RestartIfChanged=false` with a comment
+# claiming it stopped systemd from restarting the daemon during `daemon-reload`.
+# That was wrong twice over: `X-` directives are ignored completely by systemd, and
+# `daemon-reload` does not restart running units at all (verified empirically on
+# systemd 262 — the main PID was unchanged across a reload that altered the unit
+# file). The directive is gone rather than kept as a lucky charm.
+#
+# What actually prevents a restart mid-transaction is the pre-hook: it calls
+# `systemctl stop`, and a stopped unit is not restarted by `Restart=on-failure`.
+# The post-hook starts it again.
 User=root
 # /sys/fs/cgroup must stay writable; everything else is read-only to the unit.
 ProtectSystem=strict
-ReadWritePaths=/sys/fs/cgroup /var/lib/omarchy-fit
+ReadWritePaths=/sys/fs/cgroup /var/lib/omarchy-fit /run/omarchy-fit
 ProtectHome=read-only
 PrivateTmp=false
 NoNewPrivileges=true
-# Capabilities actually used: cgroup files under /sys/fs/cgroup are root-owned.
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE
+# Capabilities actually used: cgroup files under /sys/fs/cgroup are root-owned,
+# and SCHED_DEADLINE needs CAP_SYS_NICE.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_SYS_NICE
 AmbientCapabilities=
 
 [Install]

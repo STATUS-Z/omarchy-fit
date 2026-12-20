@@ -1,0 +1,13 @@
+[Trigger]
+Operation = Upgrade
+Operation = Install
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Bracketing the omarchy-fit plane for this transaction...
+When = PreTransaction
+Exec = /usr/local/lib/omarchy-fit/omarchy-fit-pre.sh
+AbortOnFail
+NeedsTargets
