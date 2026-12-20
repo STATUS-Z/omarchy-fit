@@ -272,20 +272,38 @@ A signature is the pair of subsystems a class is dominated by (`fs-mm`,
 `net-sched`, …), so the number of possible classes is bounded and every class in
 the file was observed on this machine.
 
-## What this is not
+## What the merged artifact reports
 
-It is not a patched kernel. It does not claim the headline speedups in the five
-properties — those describe an OS whose syscall dispatcher, EEVDF region, and
-fault path are built that way. This is the largest honest subset a stock kernel
-exposes, plus a gate series that says which parts are proven behaviourally and
-which are not.
+The daemon writes one `bundle.json` per tick. Every execution-plane field in it is
+produced by measurement, and a field that could not be produced carries a reason
+rather than a zero:
 
-It does not claim pooled remote memory, or `SCHED_DEADLINE` support where the
-kernel refuses it. The DHT is real but loopback-only, so it is a demonstration of
-the protocol and the measurement path, not a distributed deployment. `sched_ext`
-is probed for real; on a kernel where it is present but no program is loaded, the
-portable backend is reported as active and `bundle.json` says so. Throughput-per-
-watt is unmeasured on hardware that does not expose RAPL.
+| Field | Producer | When it cannot be produced |
+|---|---|---|
+| `scheduler_backend` | `scheduler.probe()` | the reason `sched_ext` is inactive |
+| `npc` | pinned BPF map snapshot | `Permission denied` when unprivileged |
+| `fabric` | `fabric.measure_peers()` over a real backend | the exception that stopped it |
+| `deadline` | `deadline_workload.py` in gate mode | not run outside a gate |
+| `nas` | `nas.search_measured()` | not run outside a gate |
+| `plane_reasons` | every skipped producer | — |
+
+`bundle.validate()` rejects a tick-produced field that is empty with no recorded
+reason. That is what makes "no silent defaults" a check rather than a promise, and
+it is the harness's merge criterion.
+
+### Scope, stated plainly
+
+- The transport is loopback by default. `DHTBackend` is a real Kademlia DHT over
+  UDP, and `transport_evo.py` searches transport configurations against measured
+  peers, but all peers are on this machine unless you configure otherwise.
+- `sched_ext` is probed, not shipped. The portable `cpu.weight` path is the only
+  active steering path, and the bundle says so.
+- Throughput-per-watt is a measured number only where RAPL exists. On this VM it
+  reports `unmeasured` with the reason.
+- Pooled remote memory is not implemented. `resource.py` is a protocol with one
+  local provider that labels its scope `loopback`.
+- Nothing here patches the kernel, and the headline speedups in the five
+  properties are not claimed.
 
 ## Modules
 
@@ -313,8 +331,12 @@ watt is unmeasured on hardware that does not expose RAPL.
 | `reach.py` | Minimum cut under a stated adversary |
 | `nas.py` | Bounded genome, constrained selection, recorded lineage |
 | `power.py` | RAPL energy delta, or an explicit refusal |
+| `execution.py` | The plane, resident in the daemon; bounded per tick |
+| `transport_evo.py` | The `t*` search over transport configurations |
+| `resource.py` | A capacity-provider protocol, local only |
 | `unawareness.py` | Control plane sees metadata, never payload |
 | `verify.py` | Structural self-check |
 | `verify_delta.py` | Contract check, including whether it is honest |
 | `verify_behavior.py` | The behavioural gate; prints numbers |
 | `verify_all.py` | One gate at a time |
+| `verify_full.py` | Self-reporting harness; fails on a silent default |
