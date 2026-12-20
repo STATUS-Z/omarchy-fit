@@ -1,10 +1,11 @@
 \begin{aligned}
-\mathcal{B}_t &= (G_t,\; C_t,\; P_t,\; F_t,\; \mathcal{N}_t,\; \mathcal{T}_t), \\
+\mathcal{B}_t &= (G_t,\; C_t,\; P_t,\; F_t,\; \mathcal{N}_t,\; \mathcal{T}_t,\; \mathcal{R}_t), \\
+\mathcal{R}_t &= (\mathrm{provider}_t,\; \rho_t^{\mathrm{res}},\; \kappa_t^{\mathrm{res}},\; \mathrm{scope}_t), \\
 G_t &= (V_t,\; E_t,\; A_t,\; T_t), \\
 n_i &= (\mathrm{id}_i,\; \mu_i,\; \pi_i,\; \omega_i,\; \tau_i), \\
 \mathcal{N}_t &= \{ n_i \}, \\
 \mathcal{T}_t &= (\mathcal{F}_t,\; \rho_t,\; \Lambda_t,\; \mathrm{reach}_t), \\
-\mathcal{V}_t(\tau) &= \int_{0}^{\tau} \frac{\rho_t(\lambda)}{1+\kappa_t(\lambda)}\,d\lambda, \\
+\mathcal{V}_t(\tau) &= \int_{0}^{\tau} \frac{\rho_t(\lambda)+\rho_t^{\mathrm{res}}(\lambda)}{1+\kappa_t(\lambda)+\kappa_t^{\mathrm{res}}(\lambda)}\,d\lambda, \\
 D_t &= \mathcal{V}_t(\tau_2) - \mathcal{V}_t^{\mathrm{local}}, \\
 N_{\max} &= \exp\!\left(\frac{\tau_2}{\Lambda_0}\right), \\
 F(a) &= \bigl(1-E_{\mathrm{log}}(a)\bigr)
@@ -20,5 +21,6 @@ t^{*} &= \arg\max_{t\in\mathcal{T}_{\mathrm{arch}}} \mathcal{V}_t(\tau_2), \\
                     \ge \epsilon\,\rho(\mathcal{T}_t)\right], \\
 \forall n\in\mathcal{N}_t &: \quad
 n\in\mathcal{N}_{t-1}\;\lor\;\mathrm{spawn}(n), \\
+s_t &= \mathrm{sched\_ext\_active}(\mathcal{T}_t) \;\lor\; \mathrm{portable}, \\
 \mathrm{Obs}(C_t) &\cap \mathrm{Payload}(\mathcal{T}_t) = \emptyset.
 \end{aligned}

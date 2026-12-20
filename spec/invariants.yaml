@@ -187,3 +187,37 @@ invariants:
     gate: contract
     status: active
     symbol: resource.ResourceProvider
+
+  - id: I21-sched-ext-is-measured
+    statement: >
+      The scheduler row reports whether a sched_ext program actually loaded and
+      became active, with the kernel's reason when it did not. It is never
+      claimed from a sysfs state file alone.
+    gate: contract
+    status: active
+    symbol: scheduler.load
+
+  - id: I22-transport-scope-is-measured
+    statement: >
+      A network transport scope requires at least one peer bound off-loopback.
+      The scope is decided from the addresses in use, not from configuration.
+    gate: transport
+    status: active
+    symbol: dht_backend.scope_of
+
+  - id: I23-remote-capacity-is-measured
+    statement: >
+      A remote provider reports a latency it measured, and refuses a reservation
+      whose measured latency already exceeds the deadline without asking.
+    gate: transport
+    status: active
+    symbol: resource.RemoteResourceProvider
+
+  - id: I24-power-enumerates-every-interface
+    statement: >
+      Power measurement enumerates all RAPL roots and power_supply, and reports
+      what it checked, so an unmeasured result is distinguishable from a machine
+      the code never examined.
+    gate: contract
+    status: active
+    symbol: power.all_domains

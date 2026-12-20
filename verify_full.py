@@ -328,6 +328,44 @@ def render_measured(report: dict) -> str:
             f"| power | **unmeasured** | {_cell(power.get('reason') or 'no RANL domain')} |"
         )
 
+    # The backend rows added in 0.11.0. Rendered from their own reports so a new
+    # backend cannot be omitted from the table simply because the renderer was
+    # not updated -- that is how a row goes missing while the check still passes.
+    se = rows.get("sched_ext", {})
+    if se:
+        lines.append(
+            f"| sched_ext | {status('sched_ext')} | "
+            f"{_cell(se.get('status'))}: loaded={_cell(se.get('loaded'))}, "
+            f"active={_cell(se.get('active'))}"
+            f"{' — ' + _cell(se.get('reason')) if se.get('reason') else ''} |"
+        )
+    dn = rows.get("dht_network", {})
+    if dn:
+        lines.append(
+            f"| dht_network | {status('dht_network')} | "
+            f"{_cell(dn.get('status'))}, scope `{_cell(dn.get('scope'))}`, "
+            f"bind `{_cell(dn.get('bind_host'))}`, "
+            f"rtts {_cell(dn.get('measured_rtt_ns'))} |"
+        )
+    rr = rows.get("remote_resource", {})
+    if rr:
+        lines.append(
+            f"| remote_resource | {status('remote_resource')} | "
+            f"{_cell(rr.get('status'))}, units={_cell(rr.get('units'))}, "
+            f"latency={_cell(rr.get('latency_ns'))}ns, "
+            f"granted={_cell(rr.get('granted'))}, "
+            f"refused_late={_cell(rr.get('refused_late_arrival'))} |"
+        )
+    pb = rows.get("power_baremetal", {})
+    if pb:
+        domains = (pb.get("domains") or {})
+        lines.append(
+            f"| power_baremetal | {status('power_baremetal')} | "
+            f"{_cell(pb.get('status'))}: rapl={len(domains.get('rapl') or [])}, "
+            f"power_supply={len(domains.get('power_supply') or [])}, "
+            f"roots_checked={len(domains.get('checked') or [])} |"
+        )
+
     gates = rows.get("gates", {})
     privileged = gates.get("privileged")
     if isinstance(privileged, dict):
