@@ -81,4 +81,13 @@ clang -O2 -g -target bpf \
   -c "$HERE/npc.bpf.c" \
   -o "$OUT"
 
-echo "built $OUT"
+echo "compiling ${OUT%.o}-sched_ext.o"
+clang -O2 -g -target bpf \
+  -D__TARGET_ARCH_x86 \
+  -Dva_list=__builtin_va_list \
+  -I "$INCLUDE" \
+  -c "$HERE/sched_ext.bpf.c" \
+  -o "${OUT%.o}-sched_ext.o"
+
+echo "built $OUT and ${OUT%.o}-sched_ext.o"
+exit 0

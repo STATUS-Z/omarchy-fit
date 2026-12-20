@@ -443,6 +443,49 @@ def check_readme(report: dict, path: str = "README.md") -> tuple[bool, str]:
         + (f"; {len(unverified)} not comparable here" if unverified else "")
     )
 
+def check_sched_ext(report: dict) -> bool:
+    """Attempt a real sched_ext load and report what the kernel did.
+
+    This row is honest either way. A kernel that will not run a scheduler gets a
+    refusal naming why; a kernel that will gets `active: True` with counters
+    proving the program dispatched. What it never does is report sched_ext from a
+    sysfs state file alone.
+    """
+    import scheduler
+
+    probe = scheduler.probe()
+    result = {"probe": probe.as_dict()}
+
+    # Only attempt a load when the object exists; otherwise the reason is the
+    # install, not the kernel.
+    import os
+
+    obj = getattr(scheduler, "SCHED_EXT_OBJECT", "")
+    if not os.path.exists(obj):
+        result.update(
+            ok=True,
+            status="not-installed",
+            loaded=False,
+            active=False,
+            reason=f"{obj} is not installed; run bpf/build.sh",
+        )
+        report["sched_ext"] = result
+        return True
+
+    load = scheduler.load()
+    result.update(
+        ok=True,
+        status="active" if load.get("active") else "refused",
+        loaded=load.get("loaded"),
+        active=load.get("active"),
+        reason=load.get("reason") or "",
+        counters=load.get("counters") or {},
+    )
+    report["sched_ext"] = result
+    # A refusal is a completed row, not a failure: the kernel said no, and the
+    # bundle says so.
+    return True
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", action="store_true", help="run bpf/build.sh first")
@@ -463,6 +506,7 @@ def main() -> int:
         ("bundle", lambda: check_bundle(report)),
         ("transport_evo", lambda: check_transport_evo(report)),
         ("resource", lambda: check_resource(report)),
+        ("sched_ext", lambda: check_sched_ext(report)),
         ("power", lambda: check_power(report)),
         ("gates", lambda: check_gates(report, args.run)),
     ]

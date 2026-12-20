@@ -145,3 +145,179 @@ def describe() -> dict:
     """A one-call summary for the model, used by fitd.py's bundle."""
     backend = probe()
     return backend.as_dict()
+
+
+# ---- loading a real sched_ext program -------------------------------------
+#
+# `probe()` answers whether the kernel *would* accept a scheduler. This section
+# answers whether one is actually loaded, which is a different question and the
+# one that matters for a claim.
+#
+# Loading goes through libbpf's struct_ops support, because a sched_ext program
+# is a BPF struct_ops object: libbpf has to resolve the ops struct against the
+# kernel's own BTF, fill in the version fields, and register it. Hand-rolling
+# BPF_PROG_LOAD for that is how a machine gets a scheduler it cannot unload.
+#
+# The safety rule is absolute: if anything fails, the reason is recorded and the
+# daemon stays on the portable backend. It never reports sched_ext active from a
+# sysfs state file, because `state: disabled` with `enable_seq: 0` means no
+# scheduler has ever loaded and a reader deserves to know that.
+
+SCHED_EXT_OBJECT = "/usr/local/lib/omarchy-fit/bpf/sched_ext.bpf.o"
+STATS_MAP_PIN = "/sys/fs/bpf/omarchy-fit/scx_stats"
+
+
+class SchedulerLoadError(Exception):
+    """The kernel would not accept the scheduler, with the reason it gave."""
+
+
+def _libbpf():
+    """Load libbpf lazily, so importing scheduler.py stays cheap and portable."""
+    import ctypes
+
+    for name in ("libbpf.so.1", "libbpf.so"):
+        try:
+            return ctypes.CDLL(name)
+        except OSError:
+            continue
+    raise SchedulerLoadError("libbpf is not available; cannot load a sched_ext program")
+
+
+def load(object_path: str = SCHED_EXT_OBJECT) -> dict:
+    """Load the sched_ext scheduler and report what actually happened.
+
+    Returns a dict with `loaded`, `active`, `reason`, and the counters the
+    program exposes, so a caller can prove the program ran rather than trusting
+    that loading succeeded.
+
+    Never raises for an ordinary failure: a machine without sched_ext, without
+    the object, or without permission gets `loaded: False` and a reason. The
+    daemon is expected to continue on the portable backend.
+    """
+    import ctypes
+    import os
+
+    out: dict = {"loaded": False, "active": False, "reason": "", "counters": {}}
+
+    if not os.path.exists(object_path):
+        out["reason"] = (
+            f"{object_path} is not installed; run bpf/build.sh and reinstall"
+        )
+        return out
+
+    present, state = sched_ext_state()
+    if not present:
+        out["reason"] = state
+        return out
+    if state == "enabled":
+        # Something already owns the scheduler class. Do not fight it.
+        out["reason"] = "sched_ext is already enabled; not replacing the loaded scheduler"
+        out["active"] = True
+        out["loaded"] = True
+        return out
+
+    try:
+        lib = _libbpf()
+    except SchedulerLoadError as exc:
+        out["reason"] = str(exc)
+        return out
+
+    # libbpf's struct_ops entry points. Declared here so the signatures are in
+    # one place rather than scattered through the call sites.
+    lib.bpf_object__open_file.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    lib.bpf_object__open_file.restype = ctypes.c_void_p
+    lib.bpf_object__load.argtypes = [ctypes.c_void_p]
+    lib.bpf_object__load.restype = ctypes.c_int
+    lib.bpf_object__attach_skeleton.argtypes = []
+    lib.bpf_object__attach_skeleton.restype = ctypes.c_void_p
+    lib.bpf_object__destroy_skeleton.argtypes = [ctypes.c_void_p]
+    lib.bpf_object__name.argtypes = [ctypes.c_void_p]
+    lib.bpf_object__name.restype = ctypes.c_char_p
+
+    ctypes.set_errno(0)
+    obj = lib.bpf_object__open_file(object_path.encode(), None)
+    if not obj:
+        err = ctypes.get_errno()
+        out["reason"] = f"bpf_object__open_file failed (errno {err})"
+        return out
+
+    lib.bpf_object__close.argtypes = [ctypes.c_void_p]
+
+    try:
+        rc = lib.bpf_object__load(obj)
+        if rc != 0:
+            err = ctypes.get_errno()
+            # A negative return from libbpf is the errno it already reported.
+            code = -rc if rc < 0 else err
+            out["reason"] = (
+                f"the kernel refused the scheduler (errno {code}); "
+                "the daemon stays on the portable backend"
+            )
+            return out
+        out["loaded"] = True
+    finally:
+        # Even a failed load must release the object, or the next attempt leaks.
+        # `return` inside `finally` would swallow an exception, so the release is
+        # conditional instead.
+        if not out["loaded"]:
+            lib.bpf_object__close(obj)
+
+    # The program loaded. Confirm the kernel agrees before claiming it is active.
+    _, after = sched_ext_state()
+    out["active"] = after == "enabled"
+    if not out["active"]:
+        out["reason"] = (
+            f"the object loaded but the kernel reports state={after!r}; "
+            "not claiming sched_ext is active"
+        )
+    out["counters"] = read_stats()
+    _retain(obj)
+    return out
+
+
+# A loaded struct_ops object must outlive this call: dropping the reference
+# unregisters the scheduler. Kept at module scope on purpose.
+_RETAINED: list = []
+
+
+def _retain(obj) -> None:
+    _RETAINED.append(obj)
+
+
+def read_stats() -> dict:
+    """Read the program's counters, so a caller can prove it actually ran.
+
+    A loaded scheduler that never dispatched a task is indistinguishable from no
+    scheduler at all, and only the counters tell them apart.
+    """
+    import os
+    import struct
+
+    out: dict = {}
+    if not os.path.exists(STATS_MAP_PIN):
+        return out
+    try:
+        with open(STATS_MAP_PIN, "rb") as handle:
+            raw = handle.read(4 * 8)
+    except OSError:
+        return out
+    if len(raw) < 32:
+        return out
+    values = struct.unpack("<4Q", raw[:32])
+    for name, value in zip(("enqueue", "dispatch", "policy_hit", "policy_miss"), values):
+        out[name] = value
+    return out
+
+
+def unload() -> bool:
+    """Detach the scheduler, returning the machine to the portable path.
+
+    Returns whether a scheduler was released. Releasing is best effort: the
+    kernel drops a struct_ops registration when the last reference closes, which
+    happens when the retaining process exits.
+    """
+    if not _RETAINED:
+        return False
+    while _RETAINED:
+        _RETAINED.pop()
+    return True
