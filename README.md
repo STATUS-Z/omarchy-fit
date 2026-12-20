@@ -138,8 +138,12 @@ once so `/tmp` mounts from fstab.
 
 `fitd.py` asks `hyprctl activewindow -j` which window is focused. A system unit
 starts with no session environment, so `hyprctl` fails and `foreground_pid()`
-returns `None` on every tick — the loop exits before writing any model while the
-unit reports `active`. `apply.sh` writes the drop-in for you:
+returns `None` on every tick — the loop returns before classifying anything, and
+the bundle reports zero classes while the unit reports `active`. Healthy-looking
+and blind.
+
+`apply.sh` derives the drop-in from the *live* compositor rather than asking you to
+write one:
 
 ```ini
 [Service]
@@ -148,8 +152,14 @@ Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=WAYLAND_DISPLAY=wayland-1
 ```
 
-`HYPRLAND_INSTANCE_SIGNATURE` changes on every compositor restart, so re-run
-`apply.sh` after one.
+The signature is the name of the directory under `$XDG_RUNTIME_DIR/hypr`, so it is
+read rather than guessed. It changes on every compositor restart, and a stale one
+points at a socket that no longer exists — which is a silent failure, because
+`hyprctl` simply errors and the daemon concludes nothing is focused. Re-run
+`apply.sh` after a compositor restart; it is a refresh, not a ritual.
+
+A machine with no compositor running is not an install failure: the drop-in is left
+unchanged rather than erased, and the daemon is designed to run without a session.
 
 ### Tracing needs a buffer big enough to hold events
 
@@ -373,6 +383,47 @@ Two gate rows, and they claim different things:
   refuses with `not_run` and a reason everywhere else. The current row is
   `not_run`. **No claim is made that a real upgrade survived**, because none was
   run.
+
+### The bracket on a real transaction
+
+The simulation is not the only evidence. A real pacman transaction on this machine
+ran the hooks:
+
+```
+:: Running pre-transaction hooks...
+(3/3) Bracketing the omarchy-fit plane for this transaction...
+:: Running post-transaction hooks...
+(2/3) Reattaching the omarchy-fit plane after this transaction...
+```
+
+and the hook log records every step with its result:
+
+```
+omarchy-fit-pre : ok transaction 20261220T052305 recorded and snapshotted
+omarchy-fit-pre : ok induction paused via /var/lib/omarchy-fit/upgrade/paused
+omarchy-fit-pre : stopped omarchy-fit.service for the transaction
+omarchy-fit-post: ok transaction 20261220T052305 closed; kernel unchanged at 7.2.15-1-omarchy
+omarchy-fit-post: ok induction resumed; removed /var/lib/omarchy-fit/upgrade/paused
+omarchy-fit-post: restarted omarchy-fit.service
+```
+
+The snapshot landed at `/var/lib/omarchy-fit/upgrade/20261220T052305.json`, and
+`bracket_state()` afterwards read `phase: post` with the kernel compared before and
+after.
+
+**The failure path was tested too**, because it is the one pacman will not exercise
+for you. Leaving a transaction in `pre` with no post-hook — exactly what a failed
+upgrade leaves — the daemon recovered it *on its own tick*, without intervention:
+
+```
+phase after daemon ticks: recovered
+reason: post-hook did not run; recovered by watchdog
+bundle plane_reasons: transaction daemon-recovery-test recovered from its snapshot
+```
+
+That is the property the watchdog exists for, and it is verified rather than
+argued: the recovery appears in the daemon's own bundle, not in a harness that
+called the function directly.
 
 State is versioned and migrated one step at a time, or refused. Snapper rollback
 restores the root subvolume but leaves per-user state under home intact, so
