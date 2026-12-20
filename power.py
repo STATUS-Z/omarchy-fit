@@ -29,6 +29,15 @@ import time
 from dataclasses import dataclass
 
 POWERCAP = "/sys/class/powercap"
+# Older kernels and some distros expose the same counters through a nested
+# directory or through power_supply. Checking one path is why a machine that does
+# have RAPL can still report "no domain".
+POWERCAP_ROOTS = (
+    "/sys/class/powercap",
+    "/sys/class/powercap/intel-rapl",
+    "/sys/devices/virtual/powercap/intel-rapl",
+)
+POWER_SUPPLY = "/sys/class/power_supply"
 
 
 @dataclass
@@ -74,12 +83,62 @@ class PowerResult:
 
 
 def domains() -> list[str]:
-    """The RAPL domains present, by path. Empty when powercap is absent."""
+    """Every RAPL domain present, by path, across all known interfaces.
+
+    Enumerated rather than hardcoded to `intel-rapl:0`: a multi-socket host has
+    one domain per package, and a host that only exposes a nested `intel-rapl`
+    directory has none at the top level. A single hardcoded path would report
+    "unmeasured" on hardware that measures fine.
+    """
+    found: list[str] = []
+    seen: set[str] = set()
+
+    for root in POWERCAP_ROOTS:
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for entry in entries:
+            path = os.path.join(root, entry)
+            if not os.path.isdir(path) or "rapl" not in entry:
+                continue
+            if not os.path.exists(os.path.join(path, "energy_uj")):
+                continue
+            real = os.path.realpath(path)
+            if real in seen:
+                continue
+            seen.add(real)
+            found.append(path)
+
+    return found
+
+
+def power_supply_domains() -> list[str]:
+    """Battery and mains rails that expose energy, as a last resort.
+
+    A laptop with RAPL disabled can still report battery energy. That is a
+    different measurement — whole-system, slow-moving — so it is offered
+    separately rather than silently merged with RAPL.
+    """
+    out: list[str] = []
     try:
-        entries = sorted(os.listdir(POWERCAP))
+        entries = sorted(os.listdir(POWER_SUPPLY))
     except OSError:
-        return []
-    return [os.path.join(POWERCAP, e) for e in entries if "rapl" in e]
+        return out
+    for entry in entries:
+        path = os.path.join(POWER_SUPPLY, entry)
+        if os.path.exists(os.path.join(path, "energy_uj")):
+            out.append(path)
+    return out
+
+
+def all_domains() -> dict:
+    """What is measurable here, by interface, so a refusal can be specific."""
+    return {
+        "rapl": domains(),
+        "power_supply": power_supply_domains(),
+        "checked": list(POWERCAP_ROOTS),
+    }
 
 
 def _read_int(path: str) -> tuple[int | None, str]:

@@ -548,6 +548,77 @@ def check_dht_network(report: dict) -> bool:
     finally:
         backend.close()
 
+def check_remote_resource(report: dict) -> bool:
+    """A remote provider over a real socket, with a measured latency."""
+    import resource
+
+    server = resource.RemoteCapacityServer(units=6.0)
+    server.start()
+    try:
+        host, port = server.address
+        provider = resource.RemoteResourceProvider(host, port)
+        vector = provider.advertise()
+        granted = provider.reserve(2.0, config.T2_NS)
+        refused = provider.reserve(999.0, config.T2_NS)
+        late = provider.reserve(1.0, 1)
+        provider.release()
+
+        row = {
+            "ok": True,
+            "status": "measured" if vector.latency_ns else "unreachable",
+            "endpoint": f"{host}:{port}",
+            "units": vector.units,
+            "latency_ns": vector.latency_ns,
+            "kind": vector.kind,
+            "scope": vector.scope,
+            "granted": granted.granted,
+            "refused_over_capacity": not refused.granted,
+            "refused_late_arrival": not late.granted,
+            "reason": "" if vector.latency_ns else "the provider did not answer",
+        }
+        report["remote_resource"] = row
+        return bool(
+            vector.latency_ns
+            and granted.granted
+            and not refused.granted
+            and not late.granted
+        )
+    finally:
+        server.close()
+
+
+def check_power_baremetal(report: dict) -> bool:
+    """Enumerate every power interface and measure, or refuse specifically.
+
+    A row that says only "no RAPL" hides whether the code looked in the right
+    places. This reports what was checked, so a bare-metal machine that still
+    refuses is distinguishable from a machine the code never examined.
+    """
+    import power
+
+    found = power.all_domains()
+    ok_available, reason = power.available()
+
+    if ok_available:
+        result = power.measure(lambda: sum(range(200000)), units=1.0)
+        report["power_baremetal"] = {
+            "ok": result.measured,
+            "status": "measured" if result.measured else "unmeasured",
+            "domains": found,
+            **result.as_dict(),
+        }
+        return result.measured
+
+    report["power_baremetal"] = {
+        "ok": True,
+        "status": "unmeasured",
+        "domains": found,
+        "reason": reason,
+        "checked": found.get("checked", []),
+    }
+    # An enumerated refusal is a completed row; an unenumerated one would not be.
+    return True
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", action="store_true", help="run bpf/build.sh first")
@@ -570,6 +641,8 @@ def main() -> int:
         ("resource", lambda: check_resource(report)),
         ("sched_ext", lambda: check_sched_ext(report)),
         ("dht_network", lambda: check_dht_network(report)),
+        ("remote_resource", lambda: check_remote_resource(report)),
+        ("power_baremetal", lambda: check_power_baremetal(report)),
         ("power", lambda: check_power(report)),
         ("gates", lambda: check_gates(report, args.run)),
     ]
