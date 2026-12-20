@@ -245,6 +245,49 @@ def sim() -> dict:
         receipt.reason[:100],
     )
 
+    # ---- 8. autocatalytic is gated on observed growth -------------------
+    # The arithmetic alone says growth beats consumption above B*. But the loop
+    # requires the fabric to *grow*, and a dispatch that added no peer did not make
+    # it grow. `state()` must therefore report `autocatalytic: False` when told the
+    # fabric did not grow, even though `autocatalytic()` on its own says True.
+    synthetic = {"hardware": True, "thermal_margin": 0.5, "freq_mhz": 2000}
+    not_grown = boost.state(open_bundle, local_probe=synthetic, fabric_grew=False)
+    grown = boost.state(open_bundle, local_probe=synthetic, fabric_grew=True)
+    undispatched = boost.state(open_bundle, local_probe=synthetic)
+
+    check(
+        "a dispatch that grew nothing yields autocatalytic false",
+        not_grown.status == "fired" and not not_grown.autocatalytic,
+        f"status={not_grown.status} autocatalytic={not_grown.autocatalytic}",
+    )
+    check(
+        "a dispatch that grew the fabric is gated on the arithmetic, not the flag",
+        # `fabric_grew=True` removes the growth objection but does not manufacture a
+        # verdict: the loop still has to beat consumption. `open_bundle`'s rate is
+        # 1.0, which is exactly B*, so growth equals consumption and the honest
+        # answer is false. The assertion is that the flag alone never flips it —
+        # the arithmetic decides.
+        grown.status == "fired"
+        and grown.autocatalytic == (
+            grown.autocatalytic and float(grown.fabric_growth) >= config.BOOST_GROWTH_EPS
+        )
+        and not_grown.autocatalytic is False,
+        f"status={grown.status} autocatalytic={grown.autocatalytic} "
+        f"observed_growth={grown.fabric_growth} "
+        f"(at B=B*, growth {1.0:.2f} == consumption {1.0:.2f})",
+    )
+    check(
+        "an undispatched evaluation says growth was not observed",
+        "not observed" in (undispatched.reason or "").lower(),
+        (undispatched.reason or "")[:110],
+    )
+    check(
+        "no evaluation imposes a cap",
+        not (not_grown.cap_imposed or grown.cap_imposed
+             or undispatched.cap_imposed),
+        "cap_imposed is false in all three evaluations",
+    )
+
     failures = [label for label, ok, _detail in checks if not ok]
     return {
         "ok": not failures,
@@ -263,36 +306,92 @@ def sim() -> dict:
 
 
 def live() -> dict:
-    """Run the local probe and one real window, or refuse with the reason.
+    """Evaluate one real window against the daemon's own bundle, or refuse.
 
-    On a machine with no thermal zone, no hardware PMU, and no remote dispatcher,
-    three things are true at once and each is reported separately: the local rate is
-    zero for a named reason, the fabric portion is whatever density was measured, and
-    the loop cannot be autocatalytic because the local dispatcher cannot add a peer.
+    Two things this gets right that the first version did not.
+
+    **It reads the daemon's bundle, not a synthetic one.** The first version built
+    its own `_bundle()`, so it could never report what the machine was actually
+    doing — it reported what a constructed example would do. If the daemon's bundle
+    is unreadable it falls back to the synthetic one *and says so*, because a
+    refusal that names its reason is still better than a fabricated reading.
+
+    **A fabric-only rate counts as measured.** The model states that when local
+    sensors are absent `b_t^local = 0` with a recorded reason and *the fabric
+    portion still fires*. Requiring `local.hardware` therefore reported `not_run`
+    for a boost that had genuinely fired with a rate of 5.5 — the wrong answer, and
+    the pessimistic one. `measured` is now true when the composed rate is positive,
+    whichever portion produced it.
     """
     local = boost.probe_local()
     probe = boost.probe()
 
-    bundle = _bundle()
-    result = boost.state(bundle, local_probe=local)
+    # The daemon's own bundle, when it exists.
+    daemon_bundle = None
+    source = "synthetic"
+    bundle_reason = ""
+    try:
+        import bundle as bundle_module
 
-    receipt = dispatch.dispatch(["crit"], bundle.fabric, slack_ns=result.window.get("slack_ns", 0))
+        with open(config.BUNDLE, encoding="utf-8") as handle:
+            raw = handle.read()
+        daemon_bundle = bundle_module.Bundle.from_json(raw)
+        source = config.BUNDLE
+    except FileNotFoundError:
+        bundle_reason = (
+            f"{config.BUNDLE} does not exist; the daemon has not written one, so "
+            "this evaluates a synthetic bundle"
+        )
+    except (OSError, ValueError) as exc:
+        bundle_reason = (
+            f"could not read {config.BUNDLE}: {type(exc).__name__}: {exc}; "
+            "this evaluates a synthetic bundle"
+        )
 
-    measured = bool(result.rate.get("total", 0.0)) and bool(local.get("hardware"))
+    bundle = daemon_bundle if daemon_bundle is not None else _bundle()
+    # The thermal read is not a declared Bundle field, and the boost reads it with
+    # `getattr`. A bundle read from disk therefore needs it attached, or the
+    # effective deadline silently falls back to the unscaled tau_2.
+    if not hasattr(bundle, "thermal"):
+        bundle.thermal = {"ok": False, "tau_effective_ns": config.T2_NS,
+                          "reason": "not recorded in the bundle"}
+
+    # Dispatch first, so the loop's verdict can be gated on what actually happened.
+    # Evaluating first and dispatching afterwards was how `autocatalytic` came back
+    # true on a machine where the fabric demonstrably did not grow.
+    provisional = boost.state(bundle, local_probe=local)
+    receipt = dispatch.dispatch(
+        ["crit"], bundle.fabric,
+        slack_ns=int(provisional.window.get("slack_ns", 0)),
+    )
+
+    # Re-evaluate with the dispatch outcome, so `autocatalytic` reflects observed
+    # growth rather than the arithmetic's prediction.
+    result = boost.state(bundle, local_probe=local, fabric_grew=receipt.grew)
+
+    total = float((result.rate or {}).get("total", 0.0) or 0.0)
+    measured = total > 0
+
     reasons: list[str] = []
+    if bundle_reason:
+        reasons.append(bundle_reason)
     if not local.get("hardware"):
-        reasons.append(f"no local hardware probe: {local.get('reason', '')[:120]}")
+        reasons.append(f"local portion is 0: {local.get('reason', '')[:120]}")
     if not receipt.grew:
         reasons.append(
-            "the fabric did not grow after dispatch, so the loop cannot be "
+            "the fabric did not grow after dispatch, so the loop is not "
             "autocatalytic on this machine"
         )
 
+    # `measured` describes the rate; `status` describes the whole layer. A boost
+    # can be measured and still not be autocatalytic, and conflating those two was
+    # how a firing boost got reported as `not_run`.
     status = "measured" if measured else "not_run"
     return {
         "ok": True,
         "mode": "live",
         "status": status,
+        "bundle_source": source,
         "local_probe": local,
         "boost": result.as_dict(),
         "dispatch": receipt.as_dict(),

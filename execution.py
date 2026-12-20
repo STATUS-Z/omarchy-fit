@@ -440,6 +440,28 @@ class ExecutionPlane:
                         )),
                     )["displaced"]
                 )
+
+                # Re-evaluate with the dispatch outcome rather than patching
+                # `autocatalytic` afterwards. The loop requires the fabric to grow,
+                # and only the receipt knows whether it did; patching the flag here
+                # meant `state()` could still return a true value that any other
+                # caller would trust.
+                result = self._boost.state(
+                    view,
+                    deadlines=deadlines,
+                    graph=graph,
+                    history=self._boost_history,
+                    local_probe=local_probe,
+                    fabric_grew=receipt.grew,
+                )
+                result.displaced = float(
+                    self._boost.displaced(
+                        local_competition=float(len(weights)),
+                        boost_rate=self._boost.BoostRate(total=float(
+                            (result.rate or {}).get("total", 0.0)
+                        )),
+                    )["displaced"]
+                )
                 if not receipt.ok:
                     result.reason = (result.reason + "; " if result.reason else "") + (
                         f"dispatch refused: {receipt.reason}"
@@ -449,10 +471,6 @@ class ExecutionPlane:
                         "the fabric did not grow after dispatch, so the loop is not "
                         "autocatalytic on this machine"
                     )
-                # A dispatch that did not grow the fabric cannot make the loop
-                # autocatalytic, and saying so here is what keeps `autocatalytic`
-                # from being true by construction.
-                result.autocatalytic = bool(result.autocatalytic and receipt.grew)
 
             # ---- history ---------------------------------------------------
             self._boost_history.append({

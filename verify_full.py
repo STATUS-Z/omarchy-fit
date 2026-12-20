@@ -920,12 +920,17 @@ def check_boost(report: dict, run: bool) -> bool:
         live = verify_boost.live()
         row["live"] = {
             "status": live["status"],
+            "bundle_source": live.get("bundle_source"),
+            # The nested boost state, so the renderer can show the measured rate,
+            # the cap flag, and the autocatalytic verdict. Without these the row
+            # said "live measured" and then printed three em-dashes, which reads as
+            # "measured nothing".
+            "boost": live["boost"],
             "local_probe": {
                 "hardware": live["local_probe"].get("hardware"),
                 "source": live["local_probe"].get("source"),
                 "reason": (live["local_probe"].get("reason") or "")[:200],
             },
-            "boost_status": live["boost"]["status"],
             "dispatch_grew": live["dispatch"].get("grew"),
             "reason": live["reason"],
         }
@@ -1641,6 +1646,17 @@ def render_measured(report: dict) -> str:
     if bo:
         rate = bo.get("rate") or {}
         live = bo.get("live") or {}
+        live_detail = ""
+        if live:
+            live_status = live.get("status")
+            live_rate = (live.get("boost") or {}).get("rate") or {}
+            live_detail = f"; live {_cell(live_status)}"
+            if live_status == "measured":
+                live_detail += (
+                    f" (total {_cell(live_rate.get('total'))}, "
+                    f"cap {_cell((live.get('boost') or {}).get('cap_imposed'))}, "
+                    f"autocatalytic {_cell((live.get('boost') or {}).get('autocatalytic'))})"
+                )
         lines.append(
             f"| boost | {status('boost')} | "
             f"{_cell(bo.get('status'))}, {_cell(bo.get('checks'))} checks, "
@@ -1648,7 +1664,7 @@ def render_measured(report: dict) -> str:
             f"rate local={_cell(rate.get('local'))} "
             f"fabric={_cell(rate.get('fabric'))} "
             f"total={_cell(rate.get('total'))}"
-            + (f"; live {_cell(live.get('status'))}" if live else "")
+            + live_detail
             + (f" — {_cell(bo.get('reason'))}" if bo.get('reason') else "")
             + " |"
         )
@@ -1789,10 +1805,17 @@ def check_readme(report: dict, path: str = "README.md") -> tuple[bool, str]:
     # differ on every run by construction. `replay` reports the tick log's record
     # count, which grows with the daemon's uptime. Comparing those would fail the
     # check on every invocation for reasons that say nothing about staleness.
+    #
+    # `boost` carries a *live* measurement when the run is privileged: the composed
+    # rate, the cap flag, and the autocatalytic verdict all describe the machine at
+    # the moment the probe ran. An unprivileged check cannot reproduce a privileged
+    # value, and a privileged re-run produces a different one, so the row is
+    # compared for presence rather than for equality.
     VOLATILE = {
         "transport_evo", "differential", "self_overhead",
         "deadline_inheritance", "alignment",
         "dht_network", "remote_resource", "replay",
+        "boost",
     }
     PRIVILEGED_ONLY = {"gates (privileged)", "adversarial_induction"}
     PRIVILEGE_DEPENDENT = {"plane", "bundle", "energy_attribution"}

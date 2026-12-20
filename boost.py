@@ -605,7 +605,8 @@ def displaced(local_competition: float, boost_rate: BoostRate) -> dict:
 
 def state(bundle=None, deadlines: dict | None = None, graph=None,
           history: list[dict] | None = None,
-          local_probe: dict | None = None) -> BoostState:
+          local_probe: dict | None = None,
+          fabric_grew: bool | None = None) -> BoostState:
     """One call that evaluates the whole layer against a bundle.
 
     The status ladder is deliberate:
@@ -617,6 +618,18 @@ def state(bundle=None, deadlines: dict | None = None, graph=None,
 
     A `fired` status with a zero rate is rejected by `bundle.validate()`, because a
     boost that fired and boosted nothing is a silent default wearing a success.
+
+    `fabric_grew` is the dispatch outcome. It is a parameter rather than something
+    this function discovers, because dispatch is a side effect and `state()` is a
+    pure evaluation. The distinction matters: the autocatalytic loop requires the
+    fabric to *grow*, and the arithmetic alone cannot tell you whether it did. When
+    the caller passes `fabric_grew=False`, `autocatalytic` is false regardless of
+    what the exponents say — because a loop that consumes without producing is not
+    autocatalytic, it is just consumption.
+
+    Leaving it `None` means "not dispatched", and the arithmetic result is reported
+    with that caveat in `reason` so a reader is not misled into thinking growth was
+    observed.
     """
     if bundle is None:
         return BoostState(
@@ -656,17 +669,39 @@ def state(bundle=None, deadlines: dict | None = None, graph=None,
     traj = trajectory(history)
     threshold, _why = sustain_threshold(history)
 
+    # The loop's arithmetic, gated by whether the fabric actually grew.
+    arithmetic = bool(loop["ok"])
+    if fabric_grew is False:
+        autocatalytic_result = False
+        growth_note = (
+            "the arithmetic predicts growth but the fabric did not grow after "
+            "dispatch, so the loop is consumption without production"
+        )
+    elif fabric_grew is None:
+        autocatalytic_result = arithmetic
+        growth_note = (
+            "the arithmetic predicts growth but no dispatch was performed, so "
+            "fabric growth was not observed"
+        )
+    else:
+        autocatalytic_result = arithmetic
+        growth_note = ""
+
+    reason = loop["reason"] or traj["reason"]
+    if growth_note:
+        reason = (reason + "; " if reason else "") + growth_note
+
     return BoostState(
         window=boost_window.as_dict(),
         rate=boost_rate.as_dict(),
         sustain_threshold=threshold,
-        autocatalytic=bool(loop["ok"]),
+        autocatalytic=autocatalytic_result,
         trajectory_monotone=bool(traj["monotone"]),
         cap_imposed=False,
         fabric_growth=float(loop["observed_growth"]),
         displaced=0.0,
         status="fired",
-        reason=loop["reason"] or traj["reason"],
+        reason=reason,
     )
 
 

@@ -246,26 +246,26 @@ Release 0.14.0, generated from a live run.
 | resource | **pass** | granted=True, refused_over_capacity=True, refused_late=True |
 | power | **unmeasured** | no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
 | sched_ext | **pass** | refused: loaded=False, active=False — the kernel refused the scheduler (errno 22); the daemon stays on the portable backend |
-| dht_network | **pass** | measured, scope `network`, bind `192.168.157.129`, rtts [78919, 80947, 81663, 82013] |
-| remote_resource | **pass** | measured, units=6.0, latency=320224ns, granted=True, refused_late=True |
+| dht_network | **pass** | measured, scope `network`, bind `192.168.157.129`, rtts [91833, 96807, 104340, 110352] |
+| remote_resource | **pass** | measured, units=6.0, latency=175087ns, granted=True, refused_late=True |
 | power_baremetal | **pass** | unmeasured: rapl=0, power_supply=0, roots_checked=3 |
 | vpower | **pass** | refused, source `software:cpu-clock`, hardware=False, delta_ipc=— — no hardware PMU: the counters available are software:cpu-clock. delta_ipc needs instructions and cycles, which this machine does not expose; cpu-clock is reported instead |
 | alignment | **pass** | gate=False after a planted CE, cell `CE`, Dist(CE)=0.3333, total=3 |
 | wiring | **pass** | 15 modules scanned, 0 dead function(s), 6 harness-only |
-| energy_attribution | **pass** | unmeasured, rapl=False, classes=5, shares_correct=True — no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
-| differential | **pass** | measured, source `cpu-clock`, delta=0.067115 (floor 0.1), significant=False |
-| adversarial_induction | **pass** | searched, 4 profiles, epsilon=0.05, worst `tight` at miss_rate 0.004, exhausted=True |
+| energy_attribution | **pass** | unmeasured, rapl=False, classes=6, shares_correct=True — no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
+| differential | **pass** | measured, source `cpu-clock`, delta=0.637077 (floor 0.1), significant=True |
+| adversarial_induction | **pass** | searched, 4 profiles, epsilon=0.05, worst `tight` at miss_rate 0.0, exhausted=True |
 | failure_modes | **pass** | 11 typed modes, active: transport_unreachable, whitelist rejects undeclared=True |
 | deadline_inheritance | **pass** | hop=200000ns, 2000000ns -> 1800000ns, thermal=0.0C, tau_2^eff=2000000ns — no readable temp under /sys/class/thermal/thermal_zone* (0 zones checked); a virtual machine usually exposes no thermal zone |
 | scheduling_layers | **pass** | coherent=1, classed=1, required=0.5, inequality_enforced=True |
 | negotiation | **pass** | envelope [0, 1, 2], accepted=1, rejected=2 |
-| replay | **pass** | clean=True, corrupted_detected=True, empty_refused=True, log=980 records |
-| self_overhead | **pass** | ratio=0.0, bound=0.05, gate=True, over 0.0507s on 4 cpus |
+| replay | **pass** | clean=True, corrupted_detected=True, empty_refused=True, log=2133 records |
+| self_overhead | **pass** | ratio=0.0, bound=0.05, gate=True, over 0.0506s on 4 cpus |
 | discovery | **pass** | theta=0.8, 1 candidate(s), top `left~right` r=1.0, promotion_requires_replay=True |
 | upgrade_sim | **pass** | simulated: invariants I1, I4, I5, I6, I3 hold |
 | upgrade_real | **pass** | not_run — upgrade_real runs omarchy update only inside a disposable VM; set OMARCHY_FIT_UPGRADE_VM=1 in such a VM to enable it |
 | lean_identity | **pass** | proved, evidence level 4 |
-| boost | **pass** | simulated, 20 checks, B*=1.0, rate local=0.5 fabric=0.5 total=1.0; live not_run |
+| boost | **pass** | simulated, 24 checks, B*=1.0, rate local=0.5 fabric=0.5 total=1.0; live measured (total 5.5, cap False, autocatalytic False) |
 | boost_trajectory | **pass** | monotone accepted (final 2.0 over B* 1.0), dip refused=True, cap refused=True, window 10.0s |
 | autocatalytic | **pass** | above B*: g=4.0 > c=2.0, below: g=0.25 < c=0.5, dispatcher grew=False |
 | boost_sustain | **pass** | B*=1.0 from alpha=1.0 beta=1.0 p=2.0, linear exponent refused=True |
