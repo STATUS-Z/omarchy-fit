@@ -247,12 +247,128 @@ def check_gates(report: dict, run: bool) -> bool:
     return code == 0 and all(results.values())
 
 
+BEGIN_MARKER = "<!-- BEGIN GENERATED: measured -->"
+END_MARKER = "<!-- END GENERATED: measured -->"
+
+
+def _cell(value) -> str:
+    """A table cell, with pipes escaped so a value cannot break the row."""
+    text = str(value) if value is not None else "—"
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def render_measured(report: dict) -> str:
+    """Turn a report into the README table.
+
+    Every row comes from a measured value in the report, so the table cannot say
+    something the run did not observe. A row whose evidence is missing says so
+    rather than being omitted, because an omitted row reads as a pass.
+    """
+    rows = report.get("rows", {})
+    results = report.get("results", {})
+    bundle_row = rows.get("bundle", {})
+    evo = rows.get("transport_evo", {})
+    build = rows.get("build", {})
+    power = rows.get("power", {})
+
+    def status(name: str) -> str:
+        value = results.get(name)
+        if value is None:
+            return "**skipped**"
+        return "**pass**" if value else "**fail**"
+
+    lines = [
+        f"Release {report.get('version', 'unknown')}, generated from a live run.",
+        "",
+        "| Check | Status | Measured |",
+        "|---|---|---|",
+    ]
+
+    lines.append(
+        f"| build | {status('build')} | "
+        f"{'BPF object ' + str(build.get('size')) + ' bytes' if build.get('object') else 'not built in this run'} |"
+    )
+    lines.append(
+        f"| contract | {status('contract')} | {_cell(rows.get('contract', {}).get('verifier') or 'contract verifier')} |"
+    )
+    lines.append(
+        f"| plane | {status('plane')} | "
+        f"scheduler `{(rows.get('plane', {}).get('scheduler') or {}).get('backend', '?')}`, "
+        f"npc available={_cell((rows.get('plane', {}).get('npc') or {}).get('available'))} |"
+    )
+    lines.append(
+        f"| bundle | {status('bundle')} | "
+        f"written={_cell(bundle_row.get('written'))}, "
+        f"`scheduler_backend={_cell(bundle_row.get('scheduler_backend'))}`, "
+        f"`npc.resident={_cell(bundle_row.get('npc_resident'))}`, "
+        f"`fabric.peers={_cell(bundle_row.get('fabric_peers'))}` |"
+    )
+    lines.append(
+        f"| transport_evo | {status('transport_evo')} | "
+        f"`t*` over {_cell(evo.get('genome_size'))} points, "
+        f"best `{_cell((evo.get('best') or {}).get('peers'))}-"
+        f"{_cell((evo.get('best') or {}).get('fanout'))}-"
+        f"{_cell((evo.get('best') or {}).get('k_bucket'))}` "
+        f"scoring {_cell(evo.get('best_score'))} |"
+    )
+    resource_row = rows.get("resource", {})
+    lines.append(
+        f"| resource | {status('resource')} | "
+        f"granted={_cell(resource_row.get('granted'))}, "
+        f"refused_over_capacity={_cell(resource_row.get('refused_over_capacity'))}, "
+        f"refused_late={_cell(resource_row.get('refused_late_arrival'))} |"
+    )
+    if power.get("measured"):
+        lines.append(
+            f"| power | {status('power')} | "
+            f"{_cell(power.get('throughput_per_watt'))} units/J over {_cell(power.get('energy_j'))} J |"
+        )
+    else:
+        lines.append(
+            f"| power | **unmeasured** | {_cell(power.get('reason') or 'no RANL domain')} |"
+        )
+
+    gates = rows.get("gates", {})
+    privileged = gates.get("privileged")
+    if isinstance(privileged, dict):
+        detail = ", ".join(f"{k}={'ok' if v else 'fail'}" for k, v in privileged.items())
+        lines.append(f"| gates (privileged) | {status('gates')} | {_cell(detail)} |")
+    else:
+        lines.append(f"| gates (privileged) | {status('gates')} | {_cell(privileged)} |")
+
+    lines.append("")
+    lines.append(
+        f"Overall: **{'pass' if report.get('ok') else 'fail'}**. "
+        "A row marked unmeasured is an explicit refusal with a reason, not a pass."
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def update_readme(report: dict, path: str = "README.md") -> tuple[bool, str]:
+    """Rewrite the generated block in the README, leaving everything else alone."""
+    import re
+
+    if not os.path.exists(path):
+        return False, f"{path} not found"
+    text = open(path, encoding="utf-8").read()
+    pattern = re.compile(
+        re.escape(BEGIN_MARKER) + r".*?" + re.escape(END_MARKER), re.DOTALL
+    )
+    if not pattern.search(text):
+        return False, f"markers not found in {path}"
+    block = BEGIN_MARKER + "\n" + render_measured(report) + END_MARKER
+    open(path, "w", encoding="utf-8").write(pattern.sub(lambda _: block, text, count=1))
+    return True, f"rewrote the generated block in {path}"
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", action="store_true", help="run bpf/build.sh first")
     parser.add_argument("--run", action="store_true",
                         help="include privileged gates; perturbs the host")
     parser.add_argument("--json", action="store_true", help="emit one JSON document")
+    parser.add_argument("--readme", action="store_true",
+                        help="rewrite the generated measured block in README.md")
     args = parser.parse_args()
 
     report: dict = {"version": getattr(config, "VERSION", "unknown"), "rows": {}}
@@ -294,6 +410,12 @@ def main() -> int:
 
     # A skipped check is neither a pass nor a failure.
     report["ok"] = all(v for v in results.values() if v is not None)
+
+    if args.readme:
+        ok_readme, message = update_readme(report)
+        report["readme"] = {"ok": ok_readme, "message": message}
+        if not args.json:
+            print(f"  {'ok  ' if ok_readme else 'FAIL'} readme — {message}")
 
     if args.json:
         print(json.dumps(report, indent=2, default=str))

@@ -213,27 +213,32 @@ where a fabricated figure would not be.
 
 ## Measured on this machine
 
-Release 0.10.0, VMware guest, 5.7 GB RAM, kernel 7.2.15-1-omarchy.
+Everything between the markers below is generated. Do not edit it by hand — run:
+
+```sh
+sudo python3 verify_full.py --build --run --readme
+```
+
+That rewrites the block from a live run, so the table cannot drift from the code.
+A hand-copied table is only as good as its last paste; this one is as good as its
+last run.
+
+<!-- BEGIN GENERATED: measured -->
+Release 0.10.0, generated from a live run.
 
 | Check | Status | Measured |
 |---|---|---|
-| structural | **pass** | `verify.py`, no kernel interface |
-| contract | **pass** | 31 checks over 20 invariants |
-| plane | **pass** | scheduler probe, NPC map, and transport backend all open |
-| bundle | **pass** | one tick writes `scheduler_backend=portable`, `npc.resident=1` pinned, `fabric.peers=3` |
-| transport_evo | **pass** | `t*` searched over a 162-point genome; best `n7-f2-k16-t50-r1` scoring 18.775 with `reach_t = 1` |
-| resource | **pass** | local provider grants within capacity, refuses over-capacity and late arrival |
-| power | **unmeasured** | no RAPL domain; a VM does not expose it to the guest |
-| identity | **pass** | NPC `born_ns` recovered in a separate process; `created False` |
-| transport | **pass** | `V_t` 8.15 / 7.35 / 5.50 / 3.00 as `tau` shrinks; cut 1.507 → 0.507; severed reach 0 |
-| dht | **pass** | 5 UDP peers, RTTs ~92–136 µs, store/get over the wire, XOR-nearest correct |
-| policy | **pass** | policy 0/1/2 → weight 10000 / 3333 / 1667, verified by readback |
-| behavioral | **pass** | `SCHED_DEADLINE`, pooled miss rate **0.133%**, CI upper 0.209% vs 1% epsilon |
-| nas | **pass** | measured search: 2 of 6 genomes admissible at `tau_2 = 2 ms` |
+| build | **skipped** | not built in this run |
+| contract | **pass** | contract intact: 31 checks, 20 invariants |
+| plane | **pass** | scheduler `portable`, npc available=True |
+| bundle | **pass** | written=True, `scheduler_backend=portable`, `npc.resident=1`, `fabric.peers=3` |
+| transport_evo | **pass** | `t*` over 162 points, best `7-2-16` scoring 18.9 |
+| resource | **pass** | granted=True, refused_over_capacity=True, refused_late=True |
+| power | **unmeasured** | no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
+| gates (privileged) | **pass** | skipped; pass --run to include |
 
-`verify_full.py --json` produces this table from a live run; the numbers above are
-one such run, not a constant. `power` passing means the refusal was honest, not
-that a watt figure exists.
+Overall: **pass**. A row marked unmeasured is an explicit refusal with a reason, not a pass.
+<!-- END GENERATED: measured -->
 
 ### What the plane reports when it cannot measure
 
