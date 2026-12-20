@@ -1,0 +1,45 @@
+name: verify
+
+# The README's measured table is generated from a live run, so it can go stale
+# exactly like any other hand-maintained artifact. This workflow is what makes
+# that visible: it fails when the committed block no longer matches what the code
+# produces.
+#
+# What it deliberately does not do:
+#
+#   * it does not rewrite the README and push. A bot commit on every run would
+#     bury the drift in noise, and the numbers are machine-specific anyway.
+#   * it does not run the privileged gates. Those need BPF, CAP_SYS_NICE, and a
+#     host that can be perturbed, which a shared runner is not.
+#
+# So it checks the rows a runner can actually reproduce, and the check itself
+# reports which rows it could not compare rather than implying full coverage.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  structural:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Structure
+        run: python3 verify.py
+
+      - name: Contract
+        run: python3 verify_delta.py
+
+      - name: Unprivileged gates
+        run: python3 verify_all.py all
+
+      - name: Generated README block is current
+        run: python3 verify_full.py --check-readme

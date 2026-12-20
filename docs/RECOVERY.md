@@ -68,3 +68,31 @@ findmnt -no FSTYPE,OPTIONS /
 
 `rootflags=...snapshot...` and `FSTYPE=overlay` together mean the session is
 volatile. Neither line means a normal boot.
+
+## Enabling CI
+
+`.github/workflows/verify.yml` cannot be pushed with the `gh` token used here: it
+has scopes `gist`, `read:org`, `repo`, and GitHub refuses any push that creates a
+workflow file without `workflow` scope.
+
+The file is kept at `docs/verify.yml.ci`. To enable it:
+
+```sh
+gh auth refresh -s workflow          # add the scope, once
+mkdir -p .github/workflows
+cp docs/verify.yml.ci .github/workflows/verify.yml
+git add .github/workflows/verify.yml
+git commit -m "Add CI"
+git push
+```
+
+The workflow runs `verify.py`, `verify_delta.py`, `verify_all.py all`, and
+`verify_full.py --check-readme`. All four were confirmed to exit 0 locally, and
+the unprivileged suite has no hard dependency on `/sys/fs/bpf` or cgroups, so a
+stock runner can execute it.
+
+Until it is enabled, staleness is caught by running the check by hand:
+
+```sh
+python3 verify_full.py --check-readme
+```
