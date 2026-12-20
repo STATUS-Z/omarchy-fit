@@ -6,6 +6,16 @@ PYTHON ?= python3
 # running the harness unprivileged and reporting a dozen spurious failures.
 SUDO ?= sudo
 
+# `sudo` resets PATH to a minimal set, so the invoking shell's PATH is passed
+# through explicitly. Two details, both learned by breaking it:
+#
+#   * `$$PATH` is the *shell's* variable. `$(PATH)` is a Make variable that is
+#     empty here, so `env "PATH=$(PATH)"` set PATH to nothing — and the recipe then
+#     resolved `sys` to ImageMagick's `import` and tried to take a screenshot.
+#   * The quotes matter for the same reason: an unquoted expansion lets the shell
+#     split on colons and treat fragments as arguments.
+SUDO_ENV = $(SUDO) -E env "PATH=$$PATH"
+
 # The gate. Unprivileged, so it runs anywhere; `full-delta` is the CI variant.
 check:
 	$(PYTHON) verify_full.py
@@ -22,42 +32,16 @@ check:
 # this repository exists to make impossible, so it fails the build rather than
 # printing a warning nobody reads.
 full-delta:
-	$(SUDO) -E env "PATH=$(PATH)" $(PYTHON) verify_full.py --build --run --json > full_delta_report.json
-	$(PYTHON) - <<'PY'
-	import json, sys
-
-	report = json.load(open("full_delta_report.json"))
-	problems = []
-
-	for name, row in (report.get("rows") or {}).items():
-	    if not isinstance(row, dict):
-	        continue
-	    if row.get("ok") is False:
-	        problems.append(f"{name}: ok=false" + (
-	            f" ({row.get('reason') or row.get('exception')})"
-	            if row.get("reason") or row.get("exception") else " with no reason"
-	        ))
-	    # A null value is allowed only when a reason explains it.
-	    for key, value in row.items():
-	        if value is None and not row.get("reason") and key not in ("exception",):
-	            problems.append(f"{name}.{key}: null with no reason")
-
-	if problems:
-	    print("silent defaults or failures:", file=sys.stderr)
-	    for problem in problems:
-	        print("  " + problem, file=sys.stderr)
-	    sys.exit(1)
-
-	print(f"full delta: {len(report.get('rows') or {})} rows, no silent defaults")
-	PY
+	$(SUDO_ENV) $(PYTHON) verify_full.py --build --run --json > full_delta_report.json
+	@$(PYTHON) verify_no_silent_defaults.py full_delta_report.json
 
 # Regenerate the measured block in the README from a real run.
 readme:
-	$(SUDO) -E env "PATH=$(PATH)" $(PYTHON) verify_full.py --build --run --readme
+	$(SUDO_ENV) $(PYTHON) verify_full.py --build --run --readme
 
 # Verify the README is not stale relative to this run.
 readme-check:
-	$(SUDO) -E env "PATH=$(PATH)" $(PYTHON) verify_full.py --check-readme
+	$(SUDO_ENV) $(PYTHON) verify_full.py --check-readme
 
 # The boost layer: build the probe, then run the deterministic simulation.
 #
