@@ -392,3 +392,62 @@ invariants:
     gate: upgrade_real
     status: active
     symbol: verify_upgrade.upgrade_real
+
+  # ---- the boost layer ---------------------------------------------------
+  - id: I42-boost-rate-is-a-sum
+    statement: >
+      The boost rate is the local turbo plus measured fabric density, added. There
+      is no min() applied to the total and no normalisation: the local portion is
+      bounded by thermal and power physics, and the fabric portion is measured
+      density with no imposed cap.
+    gate: boost
+    status: active
+    symbol: boost.rate
+
+  - id: I43-boost-has-no-ceiling
+    statement: >
+      No ceiling exists on the composed rate. There is no BOOST_MAX and no
+      BOOST_CEILING in config, and the source contains no min() over the rate. The
+      gate checks this by scanning the tokenized source, so a cap added later on a
+      path the value test does not cover still fails.
+    gate: boost_cap
+    status: active
+    symbol: verify_full.check_boost_cap
+
+  - id: I44-boost-is-autocatalytic-above-threshold
+    statement: >
+      Growth g(B) = alpha*B^p with p > 1 is superlinear and consumption c(B) =
+      beta*B is linear, so above B* = (beta/alpha)^(1/(p-1)) growth exceeds
+      consumption and the fabric grows. Below B* consumption wins. A p <= 1 loop is
+      refused rather than reported, because a linear loop is a different system.
+    gate: autocatalytic
+    status: active
+    symbol: boost.autocatalytic
+
+  - id: I45-trajectory-is-monotone
+    statement: >
+      The trajectory gate accepts a monotone rise that crosses B* with no recorded
+      cap, and refuses a dip, a recorded cap, and too few samples. It measures a
+      finite window and does not claim to have measured the limit.
+    gate: boost_trajectory
+    status: active
+    symbol: boost.trajectory
+
+  - id: I46-boost-refusals-are-typed
+    statement: >
+      A boost that did not fire carries a reason: a fired status with a non-positive
+      rate is rejected by bundle.validate(), and a not_run/refused/closed status
+      without a reason is rejected. A recorded cap_imposed contradicts the layer's
+      claim and is rejected.
+    gate: boost
+    status: active
+    symbol: bundle.Bundle.validate
+
+  - id: I47-dispatcher-does-not-fabricate-growth
+    statement: >
+      The local dispatcher records a dispatch and reports that the fabric did not
+      grow. Fabricating growth would make autocatalytic true by construction, which
+      is the one number the layer exists to measure.
+    gate: autocatalytic
+    status: active
+    symbol: dispatch.LocalDispatcher.dispatch

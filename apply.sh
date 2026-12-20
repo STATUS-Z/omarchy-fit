@@ -142,12 +142,25 @@ fi
 # when they are absent, and the harness reports which loader it used.
 for binary in \
   "$ROOT/monitor/target/release/vpower" \
+  "$ROOT/monitor/target/release/boost_probe" \
   "$ROOT/scheduler/target/release/omarchy-fit-sched"; do
   if [ -f "$binary" ]; then
     install -m 0755 "$binary" "/usr/local/bin/$(basename "$binary")"
     echo "installed $(basename "$binary")"
   fi
 done
+
+# The boost probe is also installed where `config.BOOST_PROBE` looks, because the
+# daemon reads that path rather than searching PATH: a service unit's PATH is not
+# the operator's, and a probe found only by luck is a probe that disappears on the
+# next boot.
+if [ -f "$ROOT/monitor/target/release/boost_probe" ]; then
+  install -d "$LIB/monitor"
+  install -m 0755 "$ROOT/monitor/target/release/boost_probe" "$LIB/monitor/boost_probe"
+  echo "installed the boost probe at $LIB/monitor/boost_probe"
+else
+  echo "note: boost_probe not built; the boost layer will record local headroom as unavailable"
+fi
 
 # Record the kernel the BPF objects were built against, so a later skew is
 # detectable without waiting for the next upgrade to bracket it.

@@ -330,7 +330,41 @@ def mode_power(report: dict) -> bool:
 
 
 MODES = ("structural", "contract", "transport", "identity", "behavioral",
-         "nas", "policy", "dht", "power", "all")
+         "nas", "policy", "dht", "power", "boost", "all")
+
+
+def mode_boost(report: dict, live: bool = False) -> bool:
+    """The boost layer: the deterministic simulation, and optionally one real window.
+
+    The simulation is always run because it is cheap and deterministic. The live
+    probe is opt-in: it spawns the Rust probe and evaluates one window against the
+    real machine, which is a perturbation and does not belong in a default run.
+    """
+    import verify_boost
+
+    simulated = verify_boost.sim()
+    payload: dict = {
+        "ok": simulated["ok"],
+        "status": simulated["status"],
+        "checks": len(simulated["checks"]),
+        "failures": simulated["failures"],
+        "sustain_threshold": simulated["sustain_threshold"],
+    }
+
+    if live:
+        measured = verify_boost.live()
+        payload["live"] = {
+            "status": measured["status"],
+            "reason": measured["reason"],
+            "boost_status": measured["boost"]["status"],
+            "dispatch_grew": measured["dispatch"].get("grew"),
+        }
+        payload["ok"] = bool(simulated["ok"] and measured["ok"])
+    else:
+        payload["live"] = {"status": "not_run", "reason": "pass --live to probe the host"}
+
+    report["boost"] = payload
+    return bool(payload["ok"])
 
 
 def main() -> int:
@@ -338,6 +372,8 @@ def main() -> int:
     parser.add_argument("mode", choices=MODES)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--seconds", type=float, default=3.0)
+    parser.add_argument("--live", action="store_true",
+                        help="boost mode: also run one real window (perturbs the host)")
     args = parser.parse_args()
 
     report: dict = {"mode": args.mode}
@@ -373,6 +409,11 @@ def main() -> int:
     elif args.mode == "all":
         report["nas"] = {"ok": None, "skipped": True,
                          "reason": "needs root; run: verify_all.py nas"}
+    if args.mode in ("boost", "all"):
+        # The boost mode runs the deterministic simulation and, with `--live`,
+        # one real window. `all` runs the simulation only: the live probe
+        # perturbs the host and belongs behind an explicit opt-in.
+        results["boost"] = mode_boost(report, live=args.live)
 
     report["ok"] = all(v for v in results.values() if v is not None)
 

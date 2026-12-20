@@ -234,38 +234,43 @@ A hand-copied table is only as good as its last paste; this one is as good as it
 last run.
 
 <!-- BEGIN GENERATED: measured -->
-Release 0.13.0, generated from a live run.
+Release 0.14.0, generated from a live run.
 
 | Check | Status | Measured |
 |---|---|---|
-| build | **skipped** | not built in this run |
-| contract | **pass** | contract intact: 52 checks, 41 invariants |
+| build | **pass** | BPF object 9400 bytes |
+| contract | **pass** | contract intact: 58 checks, 47 invariants |
 | plane | **pass** | scheduler `portable`, npc available=True |
 | bundle | **pass** | written=True, `scheduler_backend=portable`, `npc.resident=3`, `fabric.peers=3` |
-| transport_evo | **pass** | `t*` over 162 points, best `7-2-16` scoring 18.590476 |
+| transport_evo | **pass** | `t*` over 162 points, best `7-2-16` scoring 18.9 |
 | resource | **pass** | granted=True, refused_over_capacity=True, refused_late=True |
 | power | **unmeasured** | no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
 | sched_ext | **pass** | refused: loaded=False, active=False — the kernel refused the scheduler (errno 22); the daemon stays on the portable backend |
-| dht_network | **pass** | measured, scope `network`, bind `192.168.157.129`, rtts [78843, 81369, 108450, 150295] |
-| remote_resource | **pass** | measured, units=6.0, latency=230472ns, granted=True, refused_late=True |
+| dht_network | **pass** | measured, scope `network`, bind `192.168.157.129`, rtts [78919, 80947, 81663, 82013] |
+| remote_resource | **pass** | measured, units=6.0, latency=320224ns, granted=True, refused_late=True |
 | power_baremetal | **pass** | unmeasured: rapl=0, power_supply=0, roots_checked=3 |
 | vpower | **pass** | refused, source `software:cpu-clock`, hardware=False, delta_ipc=— — no hardware PMU: the counters available are software:cpu-clock. delta_ipc needs instructions and cycles, which this machine does not expose; cpu-clock is reported instead |
 | alignment | **pass** | gate=False after a planted CE, cell `CE`, Dist(CE)=0.3333, total=3 |
 | wiring | **pass** | 15 modules scanned, 0 dead function(s), 6 harness-only |
 | energy_attribution | **pass** | unmeasured, rapl=False, classes=5, shares_correct=True — no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
-| differential | **pass** | measured, source `cpu-clock`, delta=0.023174 (floor 0.1), significant=False |
-| adversarial_induction | **pass** | not_run, 4 profiles, epsilon=0.05, bounded by 24 iterations / 60.0s — the search perturbs the host; pass --run to perform it |
+| differential | **pass** | measured, source `cpu-clock`, delta=0.067115 (floor 0.1), significant=False |
+| adversarial_induction | **pass** | searched, 4 profiles, epsilon=0.05, worst `tight` at miss_rate 0.004, exhausted=True |
 | failure_modes | **pass** | 11 typed modes, active: transport_unreachable, whitelist rejects undeclared=True |
 | deadline_inheritance | **pass** | hop=200000ns, 2000000ns -> 1800000ns, thermal=0.0C, tau_2^eff=2000000ns — no readable temp under /sys/class/thermal/thermal_zone* (0 zones checked); a virtual machine usually exposes no thermal zone |
 | scheduling_layers | **pass** | coherent=1, classed=1, required=0.5, inequality_enforced=True |
 | negotiation | **pass** | envelope [0, 1, 2], accepted=1, rejected=2 |
-| replay | **pass** | clean=True, corrupted_detected=True, empty_refused=True, log=470 records |
-| self_overhead | **pass** | ratio=0.0, bound=0.05, gate=True, over 0.0508s on 4 cpus |
+| replay | **pass** | clean=True, corrupted_detected=True, empty_refused=True, log=980 records |
+| self_overhead | **pass** | ratio=0.0, bound=0.05, gate=True, over 0.0507s on 4 cpus |
 | discovery | **pass** | theta=0.8, 1 candidate(s), top `left~right` r=1.0, promotion_requires_replay=True |
 | upgrade_sim | **pass** | simulated: invariants I1, I4, I5, I6, I3 hold |
 | upgrade_real | **pass** | not_run — upgrade_real runs omarchy update only inside a disposable VM; set OMARCHY_FIT_UPGRADE_VM=1 in such a VM to enable it |
 | lean_identity | **pass** | proved, evidence level 4 |
-| gates (privileged) | **pass** | skipped; pass --run to include |
+| boost | **pass** | simulated, 20 checks, B*=1.0, rate local=0.5 fabric=0.5 total=1.0; live not_run |
+| boost_trajectory | **pass** | monotone accepted (final 2.0 over B* 1.0), dip refused=True, cap refused=True, window 10.0s |
+| autocatalytic | **pass** | above B*: g=4.0 > c=2.0, below: g=0.25 < c=0.5, dispatcher grew=False |
+| boost_sustain | **pass** | B*=1.0 from alpha=1.0 beta=1.0 p=2.0, linear exponent refused=True |
+| boost_cap | **pass** | cap_imposed=False, uncapped rate 1000001.0, 0 source offender(s) |
+| gates (privileged) | **pass** | identity=ok, behavioral=ok, nas=ok |
 
 Overall: **pass**. A row marked unmeasured is an explicit refusal with a reason, not a pass.
 <!-- END GENERATED: measured -->
@@ -587,6 +592,109 @@ the module manufacturing gates out of noise.
 correct behaviour — and the gate enforces only that a refusal was *named* rather
 than silent.
 
+## The signature move
+
+The execution plane measures and constrains. The boost layer is the one that grows
+itself. Five operations compose it:
+
+    B = X ∘ I ∘ C ∘ T ∘ E
+
+    b_t = b_t^local + b_t^fabric
+    ∄ M : ∀ t, b_t ≤ M
+    B_t > B*  ⟹  lim_{t→∞} B_t = ∞
+
+**The window** opens on four conjuncts and nothing else:
+
+    BW_t ⟺ τ₂^eff − L_crit > θ_τ  ∧  reach_t = 1
+            ∧  ρ_t(τ₂^eff) > 0     ∧  Cell(Δ_t) ∈ {CG, LG}
+
+No local thermal cap, no local power cap, and no magnitude ceiling enter the
+predicate. Those constrain the *rate*, not whether there is a window — a machine
+that is hot still has a window; it simply has less local headroom to spend.
+
+**The rate** is a plain sum:
+
+    b_t^local  = min(b_thermal, b_power)        local physics only
+    b_t^fabric = ρ_t(τ₂^eff) / (1 + κ_t(τ₂^eff))
+    b_t        = b_t^local + b_t^fabric
+
+There is no `min` applied to `b_t`, no normalisation, and no constant named for a
+ceiling. `config.py` contains no `BOOST_MAX` and no `BOOST_CEILING`, and
+`verify_full.check_boost_cap` scans the *tokenized source* for a `min()` over the
+rate — because a value test can only exercise the paths it thinks of, and a cap
+added later on an uncovered path would pass every number while making the claim
+false. The scan is itself verified by planting each cap form and confirming it
+fails.
+
+When local sensors are absent, `b_t^local = 0` **with a reason** and the fabric
+portion still fires. That is this VM's case: no thermal zone, no hardware PMU.
+
+**The loop** is what makes it autocatalytic:
+
+    dF_t/dt = g(B_t) − c(B_t)
+    g(B) = α B^p,  p > 1        superlinear
+    c(B) = β B                  linear
+    B* = (β/α)^(1/(p−1))
+
+Above `B*` growth exceeds consumption and the trajectory cannot return. Below it,
+consumption wins. A `p ≤ 1` loop is **refused** rather than reported, because a
+linear loop is a different system and calling it this one would be a category
+error — `check_boost_sustain` exercises that refusal by lowering the exponent.
+
+**Displacement** is why local competition going to zero accelerates the rise
+instead of arresting it:
+
+    B_t > C^local  ⟹  Competition_t → 0
+    Displaced_t = C^local
+    F_{t+1} = F_t + Displaced_t + growth_t
+
+The workloads do not stop when local capacity is exhausted. They move into the
+fabric, which makes the fabric larger, which makes the next boost larger. That is
+the feedback edge that turns a spike into a trajectory.
+
+**What the gate actually measures** is narrower than the model's limit, and the
+README says so rather than papering over it:
+
+    Traj_t = 1 ⟺ ∀ s ∈ [t, t+W]: B_{s+1} ≥ B_s  ∧  B_{t+W} > B*  ∧  cap = ⊥
+
+Monotonicity across a finite window, threshold crossing, and the absence of any
+imposed cap. It does not claim to have measured infinity, because a finite
+measurement cannot. `lim B_t = ∞` is a model claim, not a row.
+
+**The Darkfini proof of the draw** is the conservation statement:
+
+    Darkfini(B) = 1 ⟺ AT_boost = 1 ∧ source(S) = 0 ∧ ∄ M : ∀ t, b_t ≤ M
+    source(S) = 0                    the boost draws; it does not originate
+    work_out ≤ capacity_in           conservation across the boundary
+    capacity_in                      unbounded over fabric growth
+
+The boost does not create capacity. It draws it, and what it draws is bounded below
+by conservation and unbounded above by the fabric's own growth.
+
+### What is measured here, and what is refused
+
+The honest state of this machine, which the generated table above reports:
+
+| Claim | Status here |
+|---|---|
+| the rate has no ceiling | **verified** — a margin of `1e6` produces a rate of `1e6`, and the source scan finds no cap |
+| growth beats consumption above `B*` | **verified** — `g` and `c` are evaluated at twice and half the threshold |
+| the trajectory gate refuses a dip and a cap | **verified** — both planted and refused |
+| the local probe measures thermal headroom | **refused** — no thermal zone, no hardware PMU, errno 7 on both hardware counters |
+| the fabric grows after dispatch | **refused** — the local dispatcher moves work and adds no peer |
+
+That last row is the one that matters most, and it is why `autocatalytic` is false
+on this machine. A local dispatch cannot make the loop autocatalytic, because
+autocatalysis requires the fabric to grow and a local dispatch adds no peer. The
+gate reports `dispatcher grew=false` rather than turning a scheduling act into a
+growth claim. A remote dispatcher would be a second implementation behind the same
+protocol; there is none in this repository, and `RemoteDispatcher.dispatch` refuses
+rather than returning a plausible receipt.
+
+So the merged artifact's claim is precise: **the algebra is proved, the absence of a
+ceiling is checked in the source, and the autocatalytic trajectory is refused on
+this machine for a named reason.** It is not "the fabric grew here."
+
 ### Scope, stated plainly
 
 Each of these was a "not implemented" line. Each is now a backend with a measured
@@ -695,4 +803,8 @@ are still not claimed.
 | `hooks/*.hook` | Pacman triggers, installed to `/etc/pacman.d/hooks` |
 | `hooks/*.sh` | Hook bodies; `systemctl` and the daemon's own Python only |
 | `scheduler/loader.rs` | sched_ext struct_ops loader through libbpf |
+| `boost.py` | The autocatalytic boost: window, rate, loop, trajectory, displacement |
+| `dispatch.py` | The fabric dispatcher protocol, and an honest local backend |
+| `verify_boost.py` | The boost's deterministic simulation, and its live refusal |
+| `monitor/src/bin/boost_probe.rs` | Rust probe for thermal headroom and turbo state |
 | `Makefile` | `full-delta`, the executable form of the merge predicate |

@@ -125,6 +125,34 @@ class NASState:
 
 
 @dataclass
+class BoostState:
+    """The autocatalytic boost, as the bundle records it.
+
+    **This is an alias, not a definition.** `boost.BoostState` is the one class;
+    this name exists so `bundle.py` reads naturally and so `Bundle.boost` has a type
+    beside the other state types. There were briefly two separate dataclasses with
+    the same name, and `bundle.validate()` rejected the tick's own output because
+    `isinstance(x, bundle.BoostState)` was false for a `boost.BoostState` — the
+    fields were identical, which is exactly why the duplicate would have drifted.
+
+    `cap_imposed` is always false and is recorded rather than omitted, so a reader
+    can see the absence of a ceiling was checked rather than merely unmentioned.
+
+    `status` is one of `fired`, `refused`, `closed`, `not_run`. `validate()`
+    enforces that a `fired` status carries a non-zero rate and that `not_run`
+    carries a reason, because a boost that fired and boosted nothing is a silent
+    default wearing a success.
+    """
+
+
+# The single definition lives in `boost.py`, which imports only `config`, so this
+# import creates no cycle. Binding the name rather than redefining the dataclass is
+# what makes `isinstance(tick_output, bundle.BoostState)` true for the object the
+# tick actually produced.
+from boost import BoostState  # noqa: E402  (bound after the docstring above)
+
+
+@dataclass
 class Bundle:
     """Everything the daemon knows, in one document.
 
@@ -178,6 +206,11 @@ class Bundle:
 
     # The upgrade bracket's phase, and whether a kernel skew is outstanding.
     upgrade_state: dict[str, Any] = field(default_factory=dict)
+
+    # The autocatalytic boost. `status` distinguishes a fired boost from a closed
+    # window from a refusal, because those are three different machines and only
+    # one of them is a boost.
+    boost: BoostState = field(default_factory=BoostState)
 
     # ---- validation ------------------------------------------------------
 
@@ -277,6 +310,39 @@ class Bundle:
         if not isinstance(self.active_failure_modes, list):
             problems.append("active_failure_modes must be a list")
 
+        # The boost. Three rules, and the first two are what stop the layer from
+        # reporting success without having boosted anything.
+        if not isinstance(self.boost, BoostState):
+            problems.append("boost must be a BoostState")
+        else:
+            if self.boost.status not in ("fired", "refused", "closed", "not_run"):
+                problems.append(
+                    f"boost.status {self.boost.status!r} is not "
+                    "fired/refused/closed/not_run"
+                )
+            if self.boost.status == "fired":
+                total = (self.boost.rate or {}).get("total", 0.0)
+                try:
+                    total = float(total)
+                except (TypeError, ValueError):
+                    total = 0.0
+                if total <= 0:
+                    problems.append(
+                        "boost.status is 'fired' but the measured rate is not "
+                        "positive; a boost that boosted nothing is a silent default"
+                    )
+            if self.boost.status in ("not_run", "refused", "closed") and not self.boost.reason:
+                problems.append(
+                    f"boost.status {self.boost.status!r} carries no reason; a "
+                    "boost that did not fire must say why"
+                )
+            # The no-ceiling claim, checked against the field that records it.
+            if self.boost.cap_imposed:
+                problems.append(
+                    "boost.cap_imposed is true; the layer's claim is that no "
+                    "ceiling exists, so a recorded cap contradicts it"
+                )
+
         return problems
 
     # ---- projection ------------------------------------------------------
@@ -314,7 +380,7 @@ class Bundle:
             )
         bundle = cls()
         for key, value in raw.items():
-            if key in ("npc", "deadline", "induction", "fabric", "nas"):
+            if key in ("npc", "deadline", "induction", "fabric", "nas", "boost"):
                 continue
             if hasattr(bundle, key):
                 setattr(bundle, key, value)
@@ -335,6 +401,13 @@ class Bundle:
             bundle.fabric = FabricState(**fabric)
         if "nas" in raw:
             bundle.nas = NASState(**raw["nas"])
+        if "boost" in raw and raw["boost"] is not None:
+            # Restored as the dataclass, not the dict. `validate()` reads
+            # `.status` and `.rate`, and a dict there raises AttributeError inside
+            # the writer — which then skips the whole bundle and reports "no
+            # bundle" with no cause. That exact failure already happened once with
+            # `resource`.
+            bundle.boost = BoostState(**raw["boost"])
         return bundle
 
 

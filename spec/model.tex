@@ -131,3 +131,139 @@ I_{\mathrm{upg},6}&:\mathrm{kernel\_skew}(t^-,t^+)\Longrightarrow\mathrm{Reload}
 \mathrm{UpgradeProof}(U_t)&=1\;\Longleftrightarrow\;\Psi_U(\mathcal{B}_{t^-},U_t)\models\mathcal{I}_{\mathrm{upg}},\\
 \mathrm{Merge}(\mathrm{PR})&=1\;\Longleftrightarrow\;\mathrm{Gate}_{\mathrm{upg}}=1\land\mathrm{NoSilentDefaults}=1.
 \end{aligned}
+
+% ---- the boost layer -------------------------------------------------
+\begin{aligned}
+\mathrm{BW}_t
+&\;\Longleftrightarrow\;
+\underbrace{\tau_2^{\mathrm{eff}}-L_{\mathrm{crit}}>\theta_\tau}_{\text{deadline slack}}
+\;\land\;
+\underbrace{\mathrm{reach}_t=1}_{\text{fabric reachable}}
+\;\land\;
+\underbrace{\rho_t(\tau_2^{\mathrm{eff}})>0}_{\text{capacity at the deadline}}
+\;\land\;
+\underbrace{\mathrm{Cell}(\Delta_t)\in\{\mathrm{CG},\mathrm{LG}\}}_{\text{alignment}},
+\\
+b_t^{\mathrm{local}}
+&=\min\!\bigl(b_{\mathrm{thermal}},b_{\mathrm{power}}\bigr)
+\quad\text{(local physics only)},\\
+b_t^{\mathrm{fabric}}
+&=\frac{\rho_t(\tau_2^{\mathrm{eff}})}
+{1+\kappa_t(\tau_2^{\mathrm{eff}})},\\
+b_t
+&=b_t^{\mathrm{local}}+b_t^{\mathrm{fabric}},\\
+\nexists\,M&:\quad \forall t:\;b_t\le M.
+\end{aligned}
+
+\begin{aligned}
+\mathsf{B}
+&:\mathcal{B}_t\to\mathcal{B}_{t'},\\
+\pi_{t'}(\alpha)
+&=\pi_t(\alpha)\cdot b_t
+\quad\text{for }\alpha\in\mathrm{Crit}_t,\\
+\mathrm{Dispatch}_{t'}
+&=\mathrm{send}\bigl(\mathrm{Crit}_t,\mathcal{F}_t,\Delta t_t\bigr),\\
+\mathrm{Spike}_{t'}(\mathrm{local})
+&=\mathrm{turbo}\bigl(\mathrm{Crit}_t,b_t^{\mathrm{local}}\bigr),\\
+\mathrm{Spike}_{t'}(\mathrm{fabric})
+&=\mathrm{reserve}\bigl(\mathcal{F}_t,\Delta t_t,b_t^{\mathrm{fabric}}\bigr).
+\end{aligned}
+
+\begin{aligned}
+\frac{dF_t}{dt}
+&=g(B_t)-c(B_t),\\
+g(B)
+&=\alpha B^{p},\qquad p>1,\\
+c(B)
+&=\beta B,\\
+g(B^{\ast})
+&=c(B^{\ast})
+\;\Longleftrightarrow\;
+B^{\ast}
+=\left(\frac{\beta}{\alpha}\right)^{\frac{1}{p-1}},\\
+B_t>B^{\ast}
+&\;\Longrightarrow\;
+g(B_t)>c(B_t)
+\;\Longrightarrow\;
+\frac{dF_t}{dt}>0,\\
+\frac{dB_t}{dt}
+&=\gamma\bigl(g(B_t)-c(B_t)\bigr)>0
+\quad\text{for }B_t>B^{\ast}.
+\end{aligned}
+
+\begin{aligned}
+B_t>C^{\mathrm{local}}
+&\;\Longrightarrow\;
+\mathrm{Competition}_t\to 0,\\
+\mathrm{Displaced}_t
+&=C^{\mathrm{local}},\\
+F_{t+1}
+&=F_t+\mathrm{Displaced}_t+\mathrm{growth}_t,\\
+B_{t+1}
+&>B_t
+\quad\text{when }B_t>B^{\ast}.
+\end{aligned}
+
+\begin{aligned}
+\lim_{t\to\infty}B_t
+&=\infty
+\quad\text{for }B_{t_0}>B^{\ast},\\
+\mathrm{Traj}_t
+&=1\;\Longleftrightarrow\;
+\forall s\in[t,t+W]:\;B_{s+1}\ge B_s
+\;\land\;
+B_{t+W}>B^{\ast}
+\;\land\;
+\mathrm{cap}=\bot.
+\end{aligned}
+
+\begin{aligned}
+\Delta\mathrm{ipc}_{\mathrm{local}}
+&=\mathrm{ipc}_{\mathrm{turbo}}-\mathrm{ipc}_{\mathrm{steady}},\\
+\Delta\mathrm{throughput}
+&=\frac{\mathrm{units}_{\mathrm{fabric}+\mathrm{local}}}{\Delta t_t}
+-\frac{\mathrm{units}_{\mathrm{local}}}{\Delta t_t},\\
+\mathrm{AT}_{\mathrm{boost}}
+&=1
+\;\Longleftrightarrow\;
+\bigl(\Delta\mathrm{ipc}_{\mathrm{local}}\ne\bot
+\;\lor\;\mathrm{reason}\ne\bot\bigr)
+\;\land\;
+\bigl(\Delta\mathrm{throughput}\ne\bot
+\;\lor\;\mathrm{reason}\ne\bot\bigr).
+\end{aligned}
+
+\begin{aligned}
+\mathrm{Darkfini}(\mathsf{B})
+&=1
+\;\Longleftrightarrow\;
+\mathrm{AT}_{\mathrm{boost}}=1
+\;\land\;
+\mathrm{source}(S)=0
+\;\land\;
+\nexists\,M:\,\forall t:\,b_t\le M,\\
+\mathrm{source}(S)&=0
+\quad\text{(the boost draws; it does not originate)},\\
+\mathrm{work\_out}
+&\le\mathrm{capacity\_in}
+\quad\text{(conservation across the boundary)},\\
+\mathrm{capacity\_in}
+&\text{ unbounded over fabric growth}.
+\end{aligned}
+
+\begin{aligned}
+\mathrm{Gate}_{\mathrm{boost}}
+&=1
+\;\Longleftrightarrow\;
+\mathsf{B}_t\models\mathcal{I}_{\mathrm{boost}}
+\;\land\;
+\mathrm{Auto}_t=1
+\;\land\;
+\mathrm{Traj}_t=1,\\
+\mathrm{Merge}(\mathrm{PR})
+&=1
+\;\Longleftrightarrow\;
+\mathrm{Gate}_{\mathrm{boost}}=1
+\;\land\;
+\mathrm{NoSilentDefaults}=1.
+\end{aligned}

@@ -64,6 +64,10 @@ class BundleDelta:
     negotiation: dict = field(default_factory=dict)
     upgrade: dict = field(default_factory=dict)
 
+    # The autocatalytic boost. A `BoostState` rather than a dict so the bundle's
+    # validator can read `.status` and `.rate` without a translation step.
+    boost: bundle.BoostState = field(default_factory=bundle.BoostState)
+
     # Why a producer was skipped, keyed by field name. An empty dict means every
     # producer ran. This is what makes "no silent defaults" checkable.
     reasons: dict[str, str] = field(default_factory=dict)
@@ -98,6 +102,7 @@ class BundleDelta:
             "layers": dict(self.layers),
             "negotiation": dict(self.negotiation),
             "upgrade": dict(self.upgrade),
+            "boost": self.boost.as_dict(),
             "reasons": dict(self.reasons),
             "elapsed_ms": round(self.elapsed_ms, 3),
         }
@@ -209,6 +214,26 @@ class ExecutionPlane:
             self._upgrade = None
             self._reasons["upgrade"] = f"{type(exc).__name__}: {exc}"
 
+        # The boost layer's long-lived state: a bounded history of (at, boost,
+        # fabric, cap_imposed) samples, which the sustain estimate and the
+        # trajectory gate both read. It must outlive a tick, and it is bounded so a
+        # daemon that runs for months cannot grow it without limit.
+        try:
+            import boost
+
+            self._boost = boost
+            self._boost_history: list[dict] = []
+            import dispatch
+
+            self._dispatcher, dispatch_reason = dispatch.configured()
+            if self._dispatcher is None:
+                self._reasons["dispatch"] = dispatch_reason
+        except Exception as exc:  # noqa: BLE001
+            self._boost = None
+            self._boost_history = []
+            self._dispatcher = None
+            self._reasons["boost"] = f"{type(exc).__name__}: {exc}"
+
         return self
 
     # ---- per tick --------------------------------------------------------
@@ -242,6 +267,7 @@ class ExecutionPlane:
         self._tick_overhead(delta)
         self._tick_alignment(delta, weights or {})
         self._tick_upgrade(delta)
+        self._tick_boost(delta, weights or {}, deadlines, graph)
         self._tick_replay(delta, weights or {})
 
         delta.elapsed_ms = (time.monotonic() - started) * 1000.0
@@ -351,6 +377,107 @@ class ExecutionPlane:
             delta.negotiation = result.as_dict()
         except Exception as exc:  # noqa: BLE001
             delta.reasons["negotiation"] = f"{type(exc).__name__}: {exc}"
+
+    def _tick_boost(self, delta: BundleDelta, weights: dict[str, int],
+                    deadlines: dict[int, int] | None, graph) -> None:
+        """The autocatalytic draw: window, rate, spike, dispatch, loop, trajectory.
+
+        Bounded work only. The window predicate is four field reads, the rate is one
+        subprocess at most (the local probe), dispatch is a protocol call, and the
+        loop and trajectory are arithmetic over a bounded history. Nothing here
+        blocks, sleeps, or scans.
+
+        The history is appended on *every* tick, including closed ones, because the
+        trajectory gate needs to see a flat stretch to know it was flat. Recording
+        only fired ticks would make every trajectory monotone by construction.
+        """
+        if self._boost is None:
+            delta.reasons.setdefault("boost", self._reasons.get("boost", "not loaded"))
+            return
+
+        try:
+            # The bundle the boost reads. Built from the delta's own fields plus
+            # the state the tick already produced, so the boost sees what this tick
+            # measured rather than what the last written bundle said.
+            import bundle as bundle_module
+
+            view = bundle_module.Bundle(
+                fabric=delta.fabric,
+                deadline=delta.deadline,
+                alignment_distribution=delta.alignment,
+                energy_per_class=delta.energy_per_class,
+                upgrade_state=delta.upgrade,
+            )
+            # `thermal` is not a declared Bundle field; the boost reads it with
+            # getattr for exactly this reason.
+            view.thermal = delta.thermal
+
+            local_probe = self._boost.probe_local()
+            result = self._boost.state(
+                view,
+                deadlines=deadlines,
+                graph=graph,
+                history=self._boost_history,
+                local_probe=local_probe,
+            )
+
+            # ---- dispatch, only when the window is open --------------------
+            fabric_before = float(getattr(delta.fabric, "usable", 0.0) or 0.0)
+            if result.status == "fired":
+                import dispatch
+
+                receipt = dispatch.dispatch(
+                    critical=["crit"],
+                    fabric=delta.fabric,
+                    slack_ns=int(result.window.get("slack_ns", 0)),
+                    dispatcher=self._dispatcher,
+                )
+                result.displaced = float(
+                    self._boost.displaced(
+                        local_competition=float(len(weights)),
+                        boost_rate=self._boost.BoostRate(total=float(
+                            (result.rate or {}).get("total", 0.0)
+                        )),
+                    )["displaced"]
+                )
+                if not receipt.ok:
+                    result.reason = (result.reason + "; " if result.reason else "") + (
+                        f"dispatch refused: {receipt.reason}"
+                    )
+                elif not receipt.grew:
+                    result.reason = (result.reason + "; " if result.reason else "") + (
+                        "the fabric did not grow after dispatch, so the loop is not "
+                        "autocatalytic on this machine"
+                    )
+                # A dispatch that did not grow the fabric cannot make the loop
+                # autocatalytic, and saying so here is what keeps `autocatalytic`
+                # from being true by construction.
+                result.autocatalytic = bool(result.autocatalytic and receipt.grew)
+
+            # ---- history ---------------------------------------------------
+            self._boost_history.append({
+                "at": time.monotonic(),
+                "boost": float((result.rate or {}).get("total", 0.0)),
+                "fabric": fabric_before,
+                "cap_imposed": bool(result.cap_imposed),
+            })
+            if len(self._boost_history) > config.BOOST_HISTORY_MAX:
+                del self._boost_history[: len(self._boost_history) // 2]
+
+            # The trajectory needs history, so it is evaluated after the append and
+            # overwrites the pre-append verdict.
+            traj = self._boost.trajectory(self._boost_history)
+            result.trajectory_monotone = bool(traj["monotone"])
+            if result.status == "fired" and not traj["ok"] and traj["reason"]:
+                result.reason = (result.reason + "; " if result.reason else "") + traj["reason"]
+
+            delta.boost = result
+            if result.status != "fired":
+                delta.reasons.setdefault(
+                    "boost", result.reason or f"boost status is {result.status}"
+                )
+        except Exception as exc:  # noqa: BLE001
+            delta.reasons["boost"] = f"{type(exc).__name__}: {exc}"
 
     def _tick_overhead(self, delta: BundleDelta) -> None:
         """The daemon's share of machine CPU, bounded by `SELF_OVERHEAD_MAX`.
