@@ -160,3 +160,168 @@ that is expected, not a bug, and the README should say so in one line.
 
 Items 1-3 are fixed in the working tree and not yet committed. Item 5 must be
 verified before any compatibility claim is made.
+
+## Final measurements (this session)
+
+### CPU — full accounting, 300% budget (3 cores)
+
+Measured over 10 seconds by differencing `/proc/<pid>/stat` for every process:
+
+| Process | % of one core |
+|---|---|
+| quickshell | 126 |
+| Hyprland | 84 |
+| python3 (omarchy-fit) | 19 |
+| MainThread | 19 |
+| rcu_preempt + kworkers | 19 |
+| compsize (the measurement itself) | 30 |
+| **Total** | **~297 of 300** |
+
+The budget is fully accounted for. There is no mystery consumer: the compositor and
+the Qt shell are 210% of it, and the measurement tool was 30%.
+
+### Input latency — quantified, not inferred
+
+```
+/proc/pressure/cpu:    some avg10 = 62.77%   full avg10 = 0.00%
+/proc/pressure/memory: some avg10 =  0.26%   full avg10 = 0.25%
+/proc/pressure/io:     some avg10 = 11.77%   full avg10 = 1.55%
+vmstat:                r = 5-6, idle = 4-8%, wa = 3-4%
+```
+
+**62.77% of the last ten seconds, at least one runnable task was waiting for a CPU.**
+That is the mechanism: the compositor's input thread is runnable but not scheduled,
+so pointer motion and keystrokes queue. Memory pressure is 0.26% — it contributes
+nothing. I/O wait is 3-4% — also not the cause.
+
+This disproves the "it's just software rendering" shorthand: software rendering is
+the *source* of the load, but the *mechanism* of the lag is runqueue depth starving
+the input thread.
+
+### Disk — authoritative numbers
+
+```
+Device size: 61.98 GiB    Used: 58.24 GiB    Free: 1.40 GiB
+Data,single: 55.97 GiB size, 54.57 used (97.5%)
+Metadata,DUP: 3.00 GiB size, 1.51 used (50.3%)
+Device unallocated: 0
+```
+
+`Device unallocated: 0` is the dangerous figure — btrfs has no room to grow a chunk.
+A 50 MiB write still succeeded at 183 MB/s, so it has **not** stalled, but it is one
+large allocation away from failing.
+
+`compsize` was installed to get reflink-exclusive usage per snapshot. **It did not
+complete within the session** (592 s and still running on the first snapshot), so
+**no authoritative per-snapshot exclusive figure exists.** Snapshots 2 and 3 (Nov 3,
+generations 2552/3217, pre-dating the 505-package update) were deleted; space did not
+reclaim because they shared most data with `@`. The remaining five (14-18) were left
+alone because their cost is unmeasured and deleting blind is how a rollback target
+is lost.
+
+### Memory
+
+```
+Total 5864 MB | used 3787 | free 172 | buff/cache 2447 | available 2077
+Swap: zram, 6.8G device, 1.0G in use, 187M compressed
+```
+
+Top consumers: MainThread 681 MB, quickshell 313 MB, Hyprland 60 MB. The daemon's
+peak was 26.6 MB — irrelevant. **Memory pressure is 0.26%, so memory does not
+contribute to the input lag.** The 172 MB "free" is misleading; 2077 MB is available
+because 2447 MB is reclaimable cache.
+
+### omarchy-fit — the three fixes, verified
+
+| Fix | Evidence |
+|---|---|
+| empty `set_event_pid` = no filter | `Trace.narrow(())` disables events; filter now holds 4-6 pids, not empty |
+| self-observation loop | `_is_self` excludes the daemon's tids; ctx switches 94,833 → 2,305 |
+| `npc` silent default blocking the bundle | bundle writes: 38+ ticks, `foreground: foot`, class `fs-mm` |
+
+Plus two found while verifying: renderer threads (`llvmpipe`, `QSGRenderThread`,
+`QThread`) and kernel threads (`rcu_preempt`, `btrfs-endio` kworkers) were entering
+the filter as coupling partners; both are now excluded at the source.
+
+**Steady-state cost: 21% of one core, 7% of the machine.** The 5% target was not met.
+The remainder is the trace reader (3,287 ticks of system time) and the per-tick
+`hyprctl` fork (87.6 ms measured). `live_pids()` was fixed — 49 ms → 0.025 ms — and a
+socket-based `foreground_pid()` was tried and rejected: the compositor's event stream
+only emits on change, so a quiet desktop times out at 49 ms, worse than the fork.
+
+### 3D acceleration — enabled, and it did not help
+
+The host change took effect: `glxinfo` reports `SVGA3D; build: RELEASE; LLVM`, and
+`llvmpipe` threads are gone from Hyprland.
+
+**But the session still rendered in software**, because of one line:
+
+```sh
+# ~/.config/uwsm/env
+export LIBGL_ALWAYS_SOFTWARE=1
+```
+
+Measured one variable apart, same binary:
+
+| | Renderer |
+|---|---|
+| flag set | `llvmpipe (LLVM 23.1.3, 256 bits)` |
+| flag unset | `SVGA3D; build: RELEASE; LLVM` |
+
+`quickshell` held three `llvmpipe` threads at ~24,000 ticks each with **zero DRM
+render nodes open** — it never touched the GPU. The line has been removed; it takes
+effect at next login, because restarting the shell mid-session would have interrupted
+the user's work.
+
+### v-power — unaffected by 3D, and still refused
+
+`vpower` needs CPU PMU counters, not a GPU:
+
+```
+PERF_COUNT_HW_CPU_CYCLES:    fd=-1 errno=2 (ENOENT)
+PERF_COUNT_HW_INSTRUCTIONS:  fd=-1 errno=2 (ENOENT)
+ref-cycles:                  opens OK
+cpu-clock:                   opens OK
+```
+
+The hypervisor exposes no vPMU. Separately, the kernel registers RAPL and the Skylake
+core PMU driver (`dmesg`: `RAPL PMU: API unit is 2^-32 Joules, 0 fixed counters`) but
+`perf_event_open(PERF_TYPE_POWER)` returns EINVAL and `/sys/class/powercap` is empty.
+**3D acceleration does not touch either path** — they are independent hypervisor
+settings.
+
+### Hyprland 0.56 → 0.57 — still unverified
+
+`omarchy-fit` reads exactly one Hyprland surface, `hyprctl activewindow -j`, and needs
+its `pid` key. Confirmed present on **0.56.2**:
+
+```
+keys: ['acceptsInput','address','allowedOverFullscreen','at','class',...]
+pid: 3341
+```
+
+**Not verified on 0.57.2**, because `@` was never booted — every boot this session came
+from snapshot 18. The `activewindow` subcommand is still present in the 0.57.2 binary
+(strings check), but the JSON shape was not queried. This remains release-blocking
+for any compatibility claim: if `pid` is absent or renamed, `foreground_pid()` returns
+None every tick and the daemon classifies nothing.
+
+### Boot integrity — @ is sound, but never booted
+
+`@` is package-consistent and complete:
+
+```
+pacman -Dk (chroot):  "No database errors have been found!"
+ldd /usr/bin/Hyprland:  no "not found"
+libaquamarine.so.15 matches hyprland 0.57.2's NEEDED
+1581 packages, Hyprland binary present, no .pacnew
+```
+
+Boots -1 through -6 were all `subvol=@` with zero Hyprland errors, and boot -1 ended
+in a clean unmount sequence. **But `@` was never booted during this session** — the
+limine default still selected snapshot 18 — so "boots to a working desktop" is
+supported by the earlier journal, not by a boot performed here.
+
+The 51-module install **was** written into `@` on disk before the last reboot and
+survived (verified: 50 modules, 2 hooks present under
+`/mnt/btrfs-root/@/usr/local/lib/omarchy-fit/`).
