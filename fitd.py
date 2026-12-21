@@ -451,8 +451,14 @@ class Fit:
 
         # A process whose job is to repaint the screen switches whether or not the
         # workload does anything, so its edges measure the renderer, not the work.
-        excluded_names = ("Hyprland", "quickshell")
-        excluded_prefixes = ("llvmpipe",)
+        #
+        # `llvmpipe` is Mesa's software rasteriser (Hyprland's render threads);
+        # `QSGRenderThread` and `QThread` are Qt's scene graph (quickshell's). The
+        # latter were missed at first because the exclusion only matched the
+        # rasteriser by name, and they are threads of quickshell rather than
+        # processes of their own.
+        excluded_names = ("Hyprland", "quickshell", "QSGRenderThread", "QThread")
+        excluded_prefixes = ("llvmpipe", "QSG", "qt_")
 
         def excluded(name):
             return name in excluded_names or name.startswith(excluded_prefixes)

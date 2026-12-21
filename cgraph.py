@@ -10,6 +10,34 @@ from __future__ import annotations
 
 import config
 
+# Kernel-thread names, by prefix. A kernel thread has no `/proc/<pid>/exe` and no
+# workload identity, so it cannot be a coupling partner in any meaningful sense.
+_KERNEL_PREFIXES = (
+    "kworker", "rcu_", "ksoftirq", "migration", "kcompactd", "kswapd",
+    "kthreadd", "kdevtmpfs", "kblockd", "kdmflush", "kdm", "scsi_", "irq/",
+    "jbd2", "ext4-", "btrfs-", "xfsaild", "kauditd", "khungtaskd",
+    "ksmd", "kintegrityd", "kpsmoused", "watchdog/", "cpuhp/",
+)
+
+
+def _is_kernel_thread(pid: int) -> bool:
+    """Whether `pid` is a kernel thread.
+
+    Read from `comm` rather than from `stat`'s kernel-thread flag because `comm` is
+    what the trace line carries, and the two can be checked against each other
+    without parsing a 50-field line on every context switch.
+
+    A pid that cannot be read is treated as *not* a kernel thread: the trace can
+    name a task that exited microseconds earlier, and dropping real work because it
+    raced an exit would be worse than recording one stale edge.
+    """
+    try:
+        with open(f"/proc/{pid}/comm", encoding="utf-8") as handle:
+            name = handle.read().strip()
+    except OSError:
+        return False
+    return name.startswith(_KERNEL_PREFIXES)
+
 
 class Coupling:
     def __init__(self, k=config.K_NEIGHBOURS):
@@ -18,7 +46,21 @@ class Coupling:
         self.switches = 0
 
     def switch(self, prev, nxt):
+        """Record one context switch as a coupling edge.
+
+        Kernel threads are skipped. A `sched_switch` pairs *any* two tasks, so a
+        btrfs kworker that happens to wake the focused process becomes an "edge",
+        then a tracked partner, then an entry in the trace filter — where it
+        generates more events about filesystem work that has nothing to do with the
+        workload being classified. Measured on this host: two of the five filtered
+        pids were `rcu_preempt` and a `btrfs-endio` kworker.
+
+        Coupling is a claim about *work*, and a kernel thread has no workload
+        identity to couple. Excluding them keeps the graph about processes.
+        """
         if prev <= 0 or nxt <= 0 or prev == nxt:
+            return
+        if _is_kernel_thread(prev) or _is_kernel_thread(nxt):
             return
         self.switches += 1
         self._bump(prev, nxt)
