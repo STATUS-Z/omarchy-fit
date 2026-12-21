@@ -325,3 +325,30 @@ supported by the earlier journal, not by a boot performed here.
 The 51-module install **was** written into `@` on disk before the last reboot and
 survived (verified: 50 modules, 2 hooks present under
 `/mnt/btrfs-root/@/usr/local/lib/omarchy-fit/`).
+
+### Hyprland 0.57 `activewindow` — evidence found short of a boot
+
+The JSON shape could not be queried because `@` was never booted, but the serializer
+strings were compared directly between the running 0.56.2 binary and the 0.57.2
+binary in `@`:
+
+```
+$ strings <binary> | grep '"pid":'
+0.56.2 (/usr/bin/Hyprland):                  "pid": {}
+0.57.2 (@/usr/bin/Hyprland):                 "pid": {}
+```
+
+Both emit the same `"pid": {}` field from the same serializer, differing only in
+indentation. Window key sets are also identical (`pinned`, `size`, `address`, `class`,
+`title`, …). Binary sizes differ (16.1 MB vs 17.2 MB), as expected across a version
+bump, but the serialization contract is unchanged.
+
+**This is strong evidence, not proof.** A serializer string proves the field exists in
+the binary; it does not prove `hyprctl activewindow -j` populates it for every window
+kind. The definitive test remains one command on a booted `@`:
+
+```sh
+hyprctl activewindow -j | python3 -c 'import json,sys; print(json.load(sys.stdin)["pid"])'
+```
+
+Until that runs, `foreground_pid()` on 0.57 is *probably* fine and *unverified*.
