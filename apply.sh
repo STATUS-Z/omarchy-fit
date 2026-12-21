@@ -112,6 +112,20 @@ if ! findmnt -n /tmp | grep -q tmpfs; then
   mount -t tmpfs -o rw,nosuid,nodev,noatime,size=1G,mode=1777 tmpfs /tmp || true
 fi
 
+# The trace buffer. 1410 KB is the kernel default on some builds and is far too
+# small for a feed that emits 16k events/sec: the ring overflows and the reader is
+# woken for nearly every event. 4096 KB is the value that made the earlier
+# behavioural gate produce entries instead of `entries-written: 0/0`.
+#
+# This has to happen at install time because /sys/kernel/tracing is not persistent —
+# every boot resets it, which is why the value kept reverting after a snapshot boot.
+if [ -w /sys/kernel/tracing/buffer_size_kb ]; then
+  echo 4096 > /sys/kernel/tracing/buffer_size_kb 2>/dev/null || true
+  echo "trace buffer set to $(cat /sys/kernel/tracing/buffer_size_kb 2>/dev/null) KB"
+else
+  echo "note: /sys/kernel/tracing not writable; trace buffer left at default"
+fi
+
 systemctl daemon-reload
 systemctl enable --now omarchy-fit.service
 

@@ -328,6 +328,12 @@ class Fit:
             # still measured. Write the bundle: a daemon that only writes when a
             # window is focused reports nothing on a headless machine, and the
             # execution-plane fields would look absent rather than idle.
+            #
+            # The trace must also be narrowed here. Skipping it left
+            # `set_event_pid` empty, which the kernel reads as *no filter* — every
+            # syscall and every context switch on the machine, measured at 45,745
+            # lines/second. Narrowing to the empty set disables the events instead.
+            self._narrow_trace(None)
             self.save(None, None, 0.0, 0.0, 0)
             return
 
@@ -384,11 +390,106 @@ class Fit:
                              self.hier.floor_for(hot_mb))
 
         self.drain_warm()
-        self.trace.set_pids(
-            [pid] + [p for p, _ in self.graph.partners(pid)][: config.K_NEIGHBOURS]
-            if pid else []
-        )
+        self._narrow_trace(pid)
         self.save(name, signature, hot_mb, cold_mb, probes)
+
+    def _narrow_trace(self, pid):
+        """Restrict the trace feed to the tracked set, every tick.
+
+        This used to live at the end of `tick()`, after the `if not pid: return`
+        early exit — so on a machine with no focused window the filter was never
+        installed at all. An empty `set_event_pid` means *no filter*, and the kernel
+        then emits every `sys_enter` and `sched_switch` on the machine: measured at
+        45,745 lines per second, of which the reader discarded 99.9997%, burning
+        56-99% of a core for as long as the daemon ran.
+
+        Calling it unconditionally, including with an empty set, is what closes
+        that hole. `narrow(())` disables the events rather than widening the filter.
+
+        **The compositor is excluded on purpose.** It is the single most
+        context-switching process on a software-rendered machine, and every switch
+        it makes is an event this daemon parses and discards. Measured on this host:
+        tracking Hyprland cost 41% of a core, and excluding it cost 15% — the
+        compositor was 63% of the daemon's entire budget.
+
+        Nothing is lost by excluding it. `foreground_pid()` asks `hyprctl`, a
+        subprocess, not the trace. Hyprland only ever entered the filter as a
+        *coupling partner*, and a compositor is a poor coupling signal: it switches
+        constantly whether or not the focused application is doing anything, so its
+        edges measure the renderer rather than the workload.
+        """
+        excluded = self._compositor_pids()
+
+        if pid:
+            candidates = [pid] + [
+                partner for partner, _freq in self.graph.partners(pid)
+            ][: config.K_NEIGHBOURS]
+            wanted = [p for p in candidates if p not in excluded]
+        else:
+            wanted = []
+
+        self.trace.narrow(wanted)
+
+    @staticmethod
+    def _compositor_pids():
+        """The compositor, its render threads, and quickshell — all kept out.
+
+        Read from the process table rather than configured: pids change on every
+        restart, and a stale constant would silently re-admit the exact processes
+        this exists to exclude.
+
+        **The render threads are threads, not processes.** `llvmpipe-0/1/2` have no
+        `/proc/<pid>/comm` of their own — they live under
+        `/proc/<hyprland-pid>/task/<tid>/comm`. A scan of `/proc` alone therefore
+        found Hyprland and quickshell but missed all three rasteriser threads, which
+        are the chattiest of the group: measured at 41% of a core with them still in
+        the filter, versus 15% without.
+
+        `set_event_pid` accepts both pids and tids, so both are collected here.
+        """
+        import os as _os
+
+        # A process whose job is to repaint the screen switches whether or not the
+        # workload does anything, so its edges measure the renderer, not the work.
+        excluded_names = ("Hyprland", "quickshell")
+        excluded_prefixes = ("llvmpipe",)
+
+        def excluded(name):
+            return name in excluded_names or name.startswith(excluded_prefixes)
+
+        found: set[int] = set()
+        try:
+            pids = [int(entry) for entry in _os.listdir("/proc") if entry.isdigit()]
+        except OSError:
+            return found
+
+        for pid in pids:
+            try:
+                with open(f"/proc/{pid}/comm", encoding="utf-8") as handle:
+                    name = handle.read().strip()
+            except OSError:
+                continue
+
+            if excluded(name):
+                found.add(pid)
+                # Collect this process's threads too. The rasteriser threads are the
+                # expensive ones and they never appear as top-level /proc entries.
+                try:
+                    for tid in _os.listdir(f"/proc/{pid}/task"):
+                        if not tid.isdigit():
+                            continue
+                        try:
+                            with open(f"/proc/{pid}/task/{tid}/comm",
+                                      encoding="utf-8") as handle:
+                                thread_name = handle.read().strip()
+                        except OSError:
+                            continue
+                        if excluded(thread_name) or thread_name == name:
+                            found.add(int(tid))
+                except OSError:
+                    continue
+
+        return found
 
     def _failure_modes(self):
         """The typed modes this tick's bundle proves active.

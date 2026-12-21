@@ -654,7 +654,25 @@ class ExecutionPlane:
             pinned=True,
         )
 
-        if not residents or not weights:
+        if not residents:
+            # The map is open and readable but holds nothing. That is a legitimate
+            # state — no NPC has been spawned yet — and it must be *recorded*, not
+            # returned silently: `bundle.validate()` rejects a zero `npc.resident`
+            # with no reason, which is exactly what happened here. The bundle was
+            # never written at all, so the daemon ran and reported nothing.
+            delta.reasons.setdefault(
+                "npc",
+                "the NPC map is open but holds no records; no identity has been "
+                "spawned since the map was created",
+            )
+            return
+
+        if not weights:
+            delta.reasons.setdefault(
+                "npc",
+                f"{len(residents)} NPC(s) resident but no class weights were "
+                "supplied, so no policy could be applied",
+            )
             return
 
         # Policy is applied to the cgroup each NPC's class maps to.
