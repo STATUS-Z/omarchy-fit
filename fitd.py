@@ -129,6 +129,53 @@ class Fit:
     # ---- observation ------------------------------------------------------
 
     @staticmethod
+    def _hyprctl_activewindow():
+        """Run `hyprctl activewindow -j`, returning stdout or None.
+
+        Split out from `foreground_pid` so the retry after a signature refresh can
+        call it again without duplicating the subprocess handling.
+        """
+        try:
+            return subprocess.check_output(
+                ["hyprctl", "activewindow", "-j"], text=True, timeout=2
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    @staticmethod
+    def _refresh_signature():
+        """Re-derive `HYPRLAND_INSTANCE_SIGNATURE` from the live runtime directory.
+
+        A system unit gets its environment from a drop-in written at install time,
+        and that signature belongs to whichever compositor was running *then*. After
+        a reboot it names a socket that no longer exists, `hyprctl` fails, and the
+        daemon silently classifies nothing — the same blindness a stale drop-in
+        caused before, by a different route.
+
+        The live signature is the name of the newest directory under
+        `$XDG_RUNTIME_DIR/hypr`. Updating it in this process is enough: `hyprctl`
+        inherits the environment it is spawned with.
+
+        Returns whether a signature was found and applied.
+        """
+        runtime = os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000")
+        try:
+            entries = os.listdir(f"{runtime}/hypr")
+        except OSError:
+            return False
+        if not entries:
+            return False
+
+        signature = sorted(entries)[-1]
+        if signature == os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            # Already current, so the failure was something else. Reporting a
+            # "refresh" that changed nothing would hide that.
+            return False
+
+        os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = signature
+        return True
+
+    @staticmethod
     def foreground_pid():
         """The focused window's pid, cached across ticks that do not change focus.
 
@@ -155,12 +202,21 @@ class Fit:
         """
         cache = Fit._focus_cache
 
+        raw = Fit._hyprctl_activewindow()
+        if raw is None:
+            # The signature may be stale — a system unit inherits the drop-in
+            # written for a *previous* boot, so `hyprctl` points at a socket that
+            # no longer exists. Re-deriving it once and retrying turns a permanent
+            # blindness into a single missed tick.
+            if Fit._refresh_signature():
+                raw = Fit._hyprctl_activewindow()
+            if raw is None:
+                cache.clear()
+                return None
+
         try:
-            raw = subprocess.check_output(
-                ["hyprctl", "activewindow", "-j"], text=True, timeout=2
-            )
             data = json.loads(raw)
-        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        except json.JSONDecodeError:
             cache.clear()
             return None
 
