@@ -35,8 +35,11 @@ jobs:
       - name: Install BPF build dependencies
         run: |
           sudo apt-get update
+          # `dwarves` provides `pahole`. Without it bpf/build.sh exits with
+          # "install clang and pahole to build the BPF program" and the `build` row
+          # fails before compiling anything -- which is what every run on main did.
           sudo apt-get install -y clang llvm libbpf-dev linux-tools-common \
-            linux-tools-generic bpftool
+            linux-tools-generic bpftool dwarves
 
       - name: Run the full delta
         # `sudo` because the harness opens BPF maps and writes cgroups. The
