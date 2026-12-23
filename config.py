@@ -7,7 +7,7 @@ never invent a class it has not observed.
 
 from dataclasses import dataclass
 
-VERSION = "0.15.1"
+VERSION = "0.16.0"
 
 CG_ROOT = "/sys/fs/cgroup/omarchy-fit"
 STATE = "/var/lib/omarchy-fit"

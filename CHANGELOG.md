@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.16.0 — the lawful reader
+
+The boost side was already here. This adds its opposite: the trace reader now
+selects its own architecture under a hard budget, and the transport side gets a
+lawful channel that moves work without pretending to grow the fabric.
+
+The reader was consuming roughly one core continuously and `self_overhead` could
+not see it. That gate samples the whole daemon's `RUSAGE_SELF` over a short
+interval, so a busy reader is diluted by every idle thread and a sustained plateau
+is hidden by a ratio recomputed before it shows.
+
+### Added
+
+- **`reader_fitness.py`** — F‑053's constrained argmax over a bounded candidate
+  set, F‑052's fitness, F‑049/F‑050's irreversible cutoff with zero retry, and
+  F‑046's `floor(exp(tau_2 / Lambda_0))` throughput bound. `size(a)` is the
+  *measured* reader-thread CPU per window, so a candidate is only selected on
+  evidence of what it actually cost.
+- **`reader_budget.py`** — the reader thread's own CPU, from
+  `/proc/self/task/<tid>/stat` and `schedstat`, over a sustained window rather than
+  a 50 ms sample. Past the cutoff it sleeps to the next window boundary instead of
+  looping inside the current one.
+- **`siphon.py`** — the transport counterpart. Moves critical work under the same
+  budget and cutoff. `peers_after == peers_before` with `ok=True` is the normal,
+  correct outcome; constructing it in the boost's CG cell raises.
+- **`verify_reader.py`** — `reader_sim` checks the four formulas against values
+  computed by hand; `reader_live` measures one real window and reports `not_run`
+  with a reason where the thread cannot be measured.
+- Five gate rows: `reader_selection`, `reader_cutoff`, `reader_throughput`,
+  `reader_alignment`, `siphon_alignment`. Each prints a measured value or a reason.
+- Five invariants, I48–I52, in `spec/invariants.yaml`.
+
+### Changed
+
+- **`trfeed.py`** — the fixed reader loop is replaced by select, measure, cutoff,
+  cap, record. Over-budget windows close with `Loss = ⊥` and `Retry = 0`.
+- **`bundle.py`** — `ReaderState` and `SiphonState`. `validate()` rejects a `fired`
+  reader with no measured CPU, a `not_run` reader with no reason, a non-zero
+  `retry`, and a reader or siphon outside `{LG, LN}`.
+- **`execution.py`** — `attach_reader()` and the two ticks, after the boost and
+  before replay.
+- **`config.py`** — the six reader constants and `SIPHON_CAPACITY_BUDGET_NS`.
+
+### Fixed
+
+- The reader path had two hooks that were read but never assigned, so the budget
+  gate existed and nothing fed it. The daemon ran at 96% of a core with
+  `reader.reason` stuck on "no trace reader attached". Measured after wiring: the
+  reader reports 218 ms of CPU over a 2.08 s window against a 100 ms budget, so
+  F‑049 sets `Loss = ⊥` and F‑050 sets `Retry = 0`. The daemon went from 96% of a
+  core to 6.4%, and the reader thread from 83% to 5%.
+
+### Alignment
+
+`Cell(reader) ∈ {LG, LN}` and `Cell(siphon) ∈ {LG, LN}`; the boost stays
+Chaotic Good. The reader enforces the budget and the cutoff and does not grow
+itself, which is what distinguishes it from the boost.
+
 ## 0.8.0 — the gated execution plane
 
 The daemon gains a second plane: kernel-resident state, a hard coherence
