@@ -5,6 +5,8 @@ daemon may only move a workload between the admitted set and the rest; it may
 never invent a class it has not observed.
 """
 
+from dataclasses import dataclass
+
 VERSION = "0.15.1"
 
 CG_ROOT = "/sys/fs/cgroup/omarchy-fit"
@@ -194,3 +196,118 @@ BOOST_CONSUMPTION_BETA = 1.0
 
 # The local probe binary, when built.
 BOOST_PROBE = "/usr/local/lib/omarchy-fit/monitor/boost_probe"
+
+# ---- lawful reader and siphon ---------------------------------------------
+# The trace reader's own architecture is a decision, not a constant. These are
+# the bounds F-053 selects under, and the two formulas that fire after it.
+#
+# The reader is the one component that can become the problem it exists to
+# measure: it parses a kernel feed, so its cost tracks how much the kernel emits.
+# The `self_overhead` gate above cannot catch that, because it samples the whole
+# daemon's RUSAGE_SELF over a short interval -- a reader holding 90% of a core is
+# diluted by every idle thread and hidden by a ratio recomputed before the
+# plateau shows. These bounds are measured on the reader thread alone, over a
+# sustained window.
+
+# H_reader: the hard CPU budget for the reader thread, in nanoseconds of CPU per
+# window. 10% of one core is the ceiling; a reader past it is a reader that has
+# become the workload. This is a constraint, not a target -- F-053 rejects a
+# candidate above it rather than clamping.
+READER_CPU_BUDGET_NS = 100_000_000   # 0.1 core-seconds
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One reader architecture, the tuple `a` in F-053.
+
+    Frozen because a candidate is an identity: `select` compares them, the bundle
+    records the chosen one, and a candidate that mutated after selection would
+    make the record meaningless.
+
+    Defined here rather than in `reader_fitness.py` so `READER_CANDIDATES` can sit
+    beside the other reader bounds without making config import reader_fitness.
+    """
+
+    buffer_kb: int
+    poll_interval_ms: int
+    event_mask: tuple[str, ...]
+    self_pid_exclude: bool
+    cpu_affinity: int | None = None
+
+    def describe(self) -> str:
+        """A short stable label for logs and the bundle."""
+        events = "+".join(self.event_mask) if self.event_mask else "none"
+        affinity = "any" if self.cpu_affinity is None else str(self.cpu_affinity)
+        return (f"buf={self.buffer_kb}kb poll={self.poll_interval_ms}ms "
+                f"events={events} selfexcl={int(self.self_pid_exclude)} "
+                f"cpu={affinity}")
+
+# tau_2: the hard read-to-decision latency cutoff. Past this, F-049 sets
+# Loss(a) = bottom and F-050 sets Retry(a) = 0. There is no retry and no
+# relaxation: a read that took too long is discarded, not re-attempted.
+READER_LATENCY_CUTOFF_NS = 50_000_000   # 50 ms
+
+# Lambda_0: the base event rate in events per nanosecond, for F-046's
+# N_max = floor(exp(tau_2 / Lambda_0)). At 1 event/us and tau_2 = 50 ms the
+# bound is exp(50_000) -- effectively unbounded, which is the honest answer for
+# this cutoff: F-046 only bites when Lambda_0 is large relative to tau_2. Set it
+# from the measured feed rate when one is known, rather than tuning it to make
+# the bound look tight.
+READER_LAMBDA_0 = 1000.0            # events per microsecond == 1 per ns / 1000
+
+# The sustained measurement window. Long enough that a plateau shows and short
+# enough that the reader still reacts within a few seconds. The old 50 ms sample
+# is exactly what missed a sustained cost; this is 40x longer on purpose.
+READER_WINDOW_S = 2.0
+
+# acc_0: the classification accuracy floor. A candidate below this is rejected
+# regardless of how cheap it is, because a reader that is fast and wrong has
+# saved nothing.
+READER_MIN_ACCURACY = 0.90
+
+# The bounded candidate set for F-053. Deliberately small: `select` measures each
+# one over a full window, so the search cost is linear in this list and a long
+# list would make selection itself the overhead it exists to prevent.
+#
+# `Candidate` is defined here rather than in `reader_fitness.py` because this
+# tuple has to live beside the other reader bounds, and defining it here keeps the
+# dependency one-directional: `reader_fitness` imports `Candidate` from `config`,
+# and `config` imports nothing from `reader_fitness`. The other arrangement makes
+# config <-> reader_fitness a cycle.
+#
+#   buffer_kb           trace_pipe read buffer
+#   poll_interval_ms    sleep between reads when nothing is pending
+#   event_mask          which tracepoints to enable
+#   self_pid_exclude    skip switches involving this daemon
+#   cpu_affinity        pin the reader thread, or None for any core
+READER_CANDIDATES = (
+    Candidate(buffer_kb=64, poll_interval_ms=0,
+              event_mask=("sched", "syscall"),
+              self_pid_exclude=True, cpu_affinity=None),
+    Candidate(buffer_kb=256, poll_interval_ms=0,
+              event_mask=("sched", "syscall"),
+              self_pid_exclude=True, cpu_affinity=None),
+    Candidate(buffer_kb=256, poll_interval_ms=5, event_mask=("sched",),
+              self_pid_exclude=True, cpu_affinity=None),
+    Candidate(buffer_kb=256, poll_interval_ms=5,
+              event_mask=("sched", "syscall"),
+              self_pid_exclude=True, cpu_affinity=None),
+    Candidate(buffer_kb=1024, poll_interval_ms=10,
+              event_mask=("sched", "syscall"),
+              self_pid_exclude=True, cpu_affinity=None),
+)
+
+# A fitness penalty, not a cap. F-052's objective is reduced by this when a
+# candidate would have the reader observe itself, which biases selection away
+# from the feedback loop without forbidding it outright. A cap would silently
+# clamp; a penalty lets the formula decide.
+SELF_OBSERVATION_PENALTY = 0.05
+
+# The reader thread's tid, filled in by the reader once it starts. 0 means "not
+# yet known", and `reader_budget.sample` falls back to the calling thread.
+READER_THREAD_TID = 0
+
+# The siphon's capacity budget, in the same units `fabric.capacity()` reports.
+# A transfer that would push the fabric past this is refused, which is what keeps
+# the siphon lawful rather than a second boost.
+SIPHON_CAPACITY_BUDGET_NS = 1_000_000_000

@@ -53,6 +53,9 @@ boost:
 	$(PYTHON) verify_boost.py
 	$(PYTHON) verify_all.py boost
 
+reader:
+	$(PYTHON) verify_reader.py reader_sim
+
 install:
 	$(SUDO) ./apply.sh
 

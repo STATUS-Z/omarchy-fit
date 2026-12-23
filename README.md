@@ -749,11 +749,78 @@ honest alternative rather than an unbuildable manifest.
 Nothing here patches the kernel, and the headline speedups in the five properties
 are still not claimed.
 
+## Lawful Good reader and siphon
+
+The trace reader is the one component that can become the workload it measures.
+It parses a kernel feed, so its cost tracks how much the kernel emits, and a fixed
+loop has no way to notice that it has grown expensive. The existing
+`self_overhead` gate cannot catch that: it samples the whole daemon's
+`RUSAGE_SELF` against `/proc/stat` over a short interval, so a reader holding a
+core is diluted by every idle thread and hidden by a ratio recomputed before the
+plateau shows.
+
+The reader's architecture is therefore a decision the formulas govern, not a
+constant chosen once. The formulas are F‑053, F‑052, F‑049, F‑050, and F‑046 from
+`darkfini-math`, bound to the reader's variables rather than restated:
+
+$$
+\begin{aligned}
+a^{\star}
+&=
+\arg\max_{a\in\mathcal{A}}F(a),\\
+F(a)
+&=
+\bigl(1-E_{\mathrm{log}}(a)\bigr)
++
+\lambda\left[1-\frac{L(a)}{\tau_2}\right]_{+},\\
+L(a)>\tau_2
+&\Rightarrow
+\mathrm{Loss}(a)=\bot
+\;\land\;
+\mathrm{Retry}(a)=0,\\
+N_{\max}
+&=
+\exp\!\left(\frac{\tau_2}{\Lambda_0}\right),\\
+\mathrm{Cell}(\text{reader/siphon})
+&\in
+\{\mathrm{LG},\mathrm{LN}\}.
+\end{aligned}
+$$
+
+The reader selects its architecture by the constrained argmax of F‑052 over a
+bounded candidate set, subject to a hard CPU budget $H_{\mathrm{reader}}$, an
+accuracy floor $\mathrm{acc}_0$, and the latency cutoff $\tau_2$. A candidate
+that exceeds the cutoff is discarded irreversibly with zero retry: the window
+closes and the reader sleeps to the next boundary rather than looping inside the
+current one. Events per window are capped by $N_{\max} = \lfloor\exp(\tau_2/\Lambda_0)\rfloor$,
+and the excess is dropped rather than queued, because queueing would move the cost
+into the next window and make every measurement a lie.
+
+The siphon is the transport-side counterpart, and it is the opposite alignment to
+the boost. The boost is allowed to be Chaotic Good because relaxing steady-state
+structure to grow the fabric is its purpose. The siphon and the reader are Lawful
+Good or Lawful Neutral: they enforce the budget and the cutoff, they do not grow
+themselves, and the siphon reports `peers_after == peers_before` as the normal
+correct outcome rather than claiming growth it did not cause. Constructing a
+siphon in the Chaotic Good cell raises rather than warning.
+
+The reader measures **its own thread** via `/proc/self/task/<tid>/stat` and
+`schedstat`, over a sustained window (`READER_WINDOW_S`), not a short sample of
+the whole daemon. On a machine where no reader candidate survives, the gate is
+`not_run` with a reason rather than a silent busy loop, and `bundle.validate()`
+rejects a `fired` reader with no measured CPU or a `not_run` reader with no reason.
+
+No measured reader improvement is claimed here. The `reader_selection` row prints
+a measured value or a reason; when it prints a number, that number is the claim.
+
 ## Modules
 
 | File | Role |
 |---|---|
 | `config.py` | Every structural constant, including the delta bounds |
+| `reader_fitness.py` | F-053 selection, F-052 fitness, F-049/F-050 cutoff, F-046 bound |
+| `reader_budget.py` | Sustained per-thread CPU measurement for the reader |
+| `siphon.py` | The lawful transport channel; receipts, not claimed growth |
 | `trfeed.py` | One `trace_pipe` reader, pid-filtered by the kernel |
 | `sigs.py` | Syscall → subsystem table, per-class mix, order-2 predictor |
 | `cgraph.py` | K-bounded coupling graph over `sched_switch` edges |

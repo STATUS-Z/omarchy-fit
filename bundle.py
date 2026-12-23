@@ -153,6 +153,79 @@ from boost import BoostState  # noqa: E402  (bound after the docstring above)
 
 
 @dataclass
+class ReaderState:
+    """The trace reader's architecture decision, as the bundle records it.
+
+    The reader is the component that can become the workload it measures, so its
+    own cost is recorded here rather than inferred from the daemon's total. Every
+    field is a measurement or a formula output, never a declared figure:
+
+        selected      the F-053 winner, as `Candidate.describe()`
+        cpu_ns        C_cpu(a): this thread's CPU over the window
+        latency_ns    L(a): read-to-decision, p95 of the window
+        log_loss      E_log(a)
+        processed     N_processed
+        n_max         F-046's floor(exp(tau_2 / Lambda_0))
+        loss          F-049's Loss(a): the bottom sentinel or 0
+        retry         F-050's Retry(a): identically 0
+        cell          LG or LN -- never CG, which is the boost's cell
+        status        fired, not_run, or refused
+
+    `validate()` enforces the two combinations that would otherwise be silent
+    defaults: a `fired` status with no measured CPU, and a `not_run` status with
+    no reason. A reader that reports success without a measurement is worse than
+    one that reports nothing, because the gate would believe it.
+    """
+
+    status: str = "not_run"
+    selected: str | None = None
+    cpu_ns: int = 0
+    latency_ns: int = 0
+    log_loss: float = 0.0
+    processed: int = 0
+    n_max: int = 0
+    loss: object = 0
+    retry: int = 0
+    fraction: float = 0.0
+    budget_ns: int = 0
+    cutoff_ns: int = 0
+    cell: str = "LG"
+    # A default must carry a reason, because `validate()` rejects `not_run` with
+    # none -- and it is right to: a reader that did not run and cannot say why is
+    # a silent default. Without this the *default* ReaderState would be invalid,
+    # so any Bundle built without an explicit reader (fitd.save() builds one) would
+    # fail validation and silently skip writing bundle.json.
+    reason: str = "reader has not reported yet"
+    rejected: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class SiphonState:
+    """The lawful transport channel's last receipt.
+
+    `peers_before` and `peers_after` are both recorded even when equal, because
+    "the fabric did not grow" is the normal and correct outcome for a siphon, and
+    an omitted field would make that indistinguishable from "not measured".
+
+    `cell` is LG or LN. A siphon in the boost's CG cell would be a second boost
+    wearing a different name, which is the specific mistake this record exists to
+    make impossible to miss.
+    """
+
+    status: str = "not_run"
+    units: int = 0
+    peers_before: int = 0
+    peers_after: int = 0
+    capacity_before: float = 0.0
+    capacity_after: float = 0.0
+    ok: bool = False
+    cell: str = "LG"
+    reason: str = ""
+    sent_units: int = 0
+    refused: int = 0
+
+
+@dataclass
 class Bundle:
     """Everything the daemon knows, in one document.
 
@@ -211,6 +284,15 @@ class Bundle:
     # window from a refusal, because those are three different machines and only
     # one of them is a boost.
     boost: BoostState = field(default_factory=BoostState)
+
+    # The lawful reader. Selected by F-053, bounded by F-049/F-050 and F-046. This
+    # is the counterpart to `boost`: the boost is allowed to grow the fabric, the
+    # reader is only allowed to enforce its own budget.
+    reader: ReaderState = field(default_factory=ReaderState)
+
+    # The lawful transport channel. Moves work into the fabric under the same
+    # constraints, and reports what actually happened rather than claiming growth.
+    siphon: SiphonState = field(default_factory=SiphonState)
 
     # ---- validation ------------------------------------------------------
 
@@ -343,6 +425,74 @@ class Bundle:
                     "ceiling exists, so a recorded cap contradicts it"
                 )
 
+        problems.extend(self._validate_reader())
+        problems.extend(self._validate_siphon())
+
+        return problems
+
+    def _validate_reader(self) -> list[str]:
+        """The reader's two silent-default rules, plus its alignment cell.
+
+        A `fired` reader with no measured CPU is the failure this whole path
+        exists to prevent: the gate would read success from a number that was
+        never taken. A `not_run` reader with no reason is the same failure wearing
+        the opposite mask.
+        """
+        problems: list[str] = []
+        reader = self.reader
+        if not isinstance(reader, ReaderState):
+            return ["reader must be a ReaderState"]
+
+        if reader.status not in ("fired", "not_run", "refused"):
+            problems.append(
+                f"reader.status {reader.status!r} is not fired/not_run/refused")
+
+        if reader.status == "fired" and reader.cpu_ns <= 0:
+            problems.append(
+                "reader.status is 'fired' but cpu_ns is not positive; a reader "
+                "that reports a window without a measured CPU is a silent default")
+
+        if reader.status in ("not_run", "refused") and not reader.reason:
+            problems.append(
+                f"reader.status {reader.status!r} carries no reason; a reader "
+                "that did not run must say why")
+
+        # F-050: retry is identically zero. A non-zero value means the caller
+        # re-ran a candidate past its cutoff, which the formula forbids.
+        if reader.retry != 0:
+            problems.append(
+                f"reader.retry is {reader.retry}; F-050 requires Retry(a) = 0")
+
+        # I_reader_4: the reader is lawful. The boost owns CG.
+        if reader.cell not in ("LG", "LN"):
+            problems.append(
+                f"reader.cell {reader.cell!r} is not LG or LN; the boost is the "
+                "Chaotic Good component, not the reader")
+
+        return problems
+
+    def _validate_siphon(self) -> list[str]:
+        """The siphon's alignment and its refusal to fabricate growth."""
+        problems: list[str] = []
+        siphon = self.siphon
+        if not isinstance(siphon, SiphonState):
+            return ["siphon must be a SiphonState"]
+
+        if siphon.status not in ("sent", "refused", "not_run"):
+            problems.append(
+                f"siphon.status {siphon.status!r} is not sent/refused/not_run")
+
+        # I_reader_5: the siphon is lawful too. This is the specific check that
+        # stops a second boost appearing under a different name.
+        if siphon.cell not in ("LG", "LN"):
+            problems.append(
+                f"siphon.cell {siphon.cell!r} is not LG or LN; the siphon is "
+                "Lawful Good or Lawful Neutral, never the boost's Chaotic Good")
+
+        if siphon.status == "refused" and not siphon.reason:
+            problems.append(
+                "siphon.status is 'refused' but carries no reason")
+
         return problems
 
     # ---- projection ------------------------------------------------------
@@ -380,7 +530,8 @@ class Bundle:
             )
         bundle = cls()
         for key, value in raw.items():
-            if key in ("npc", "deadline", "induction", "fabric", "nas", "boost"):
+            if key in ("npc", "deadline", "induction", "fabric", "nas", "boost",
+                       "reader", "siphon"):
                 continue
             if hasattr(bundle, key):
                 setattr(bundle, key, value)
@@ -408,6 +559,13 @@ class Bundle:
             # bundle" with no cause. That exact failure already happened once with
             # `resource`.
             bundle.boost = BoostState(**raw["boost"])
+        if "reader" in raw and raw["reader"] is not None:
+            # Same reason as `boost`: validate() reads `.status`, `.cell`,
+            # `.cpu_ns`, and `.retry`, so a dict here would raise AttributeError
+            # inside the writer and take the whole bundle with it.
+            bundle.reader = ReaderState(**raw["reader"])
+        if "siphon" in raw and raw["siphon"] is not None:
+            bundle.siphon = SiphonState(**raw["siphon"])
         return bundle
 
 
