@@ -267,3 +267,105 @@ B_{t+W}>B^{\ast}
 \;\land\;
 \mathrm{NoSilentDefaults}=1.
 \end{aligned}
+
+% ---- lawful reader and siphon ---------------------------------------------
+%
+% The boost is allowed to be Chaotic Good because it relaxes steady-state
+% structure on purpose to grow the fabric. The reader and the siphon are the
+% opposite alignment: they enforce the budget and the latency cutoff and do not
+% grow themselves. The formulas are F-053, F-052, F-049, F-050, F-046, bound to
+% the reader's variables rather than restated.
+
+\begin{aligned}
+a^{\star}
+&=
+\arg\max_{a\in\mathcal{A}}F(a),\\
+&\text{s.t.}\quad
+C_{\mathrm{cpu}}(a)\le H_{\mathrm{reader}},\;
+\mathrm{acc}(a)\ge\mathrm{acc}_0,\;
+L(a)\le\tau_2,\\
+F(a)
+&=
+\bigl(1-E_{\mathrm{log}}(a)\bigr)
++
+\lambda\left[1-\frac{L(a)}{\tau_2}\right]_{+},\\
+\mathrm{Loss}(a)
+&=
+\begin{cases}
+\bot, & L(a)>\tau_2,\\
+0, & \text{otherwise},
+\end{cases}\\
+\mathrm{Retry}(a)&=0,\\
+N_{\max}
+&=
+\exp\!\left(\frac{\tau_2}{\Lambda_0}\right).
+\end{aligned}
+
+The reader's candidate is the tuple
+
+\begin{aligned}
+a
+&=
+(\mathrm{buffer\_kb},\;
+\mathrm{poll\_interval\_ms},\;
+\mathrm{event\_mask},\;
+\mathrm{self\_pid\_exclude},\;
+\mathrm{cpu\_affinity}),
+\end{aligned}
+
+and \mathrm{size}(a) is the measured reader-thread CPU time per window, not a
+declared figure. A candidate is therefore only selected on evidence of what it
+cost.
+
+The siphon is the transport-side counterpart:
+
+\begin{aligned}
+\mathrm{Siphon}_t
+&:
+\mathrm{Crit}_t\times\mathcal{F}_t\times\Delta t_t
+\to
+\mathrm{Receipt}_t,\\
+\mathrm{Receipt}_t
+&=
+(\mathrm{units},\;
+\mathrm{peers}_{\mathrm{before}},\;
+\mathrm{peers}_{\mathrm{after}},\;
+\mathrm{capacity}_{\mathrm{before}},\;
+\mathrm{capacity}_{\mathrm{after}},\;
+\mathrm{ok},\;
+\mathrm{reason}),\\
+\mathrm{Cell}(\mathrm{Siphon}_t)
+&\in
+\{\mathrm{LG},\mathrm{LN}\},\\
+\mathrm{Siphon}_t
+&\models
+I_{\mathrm{reader}}.
+\end{aligned}
+
+Alignment cells:
+
+\begin{aligned}
+\mathrm{Cell}(\text{boost})
+&\in
+\{\mathrm{CG},\mathrm{LG}\},\\
+\mathrm{Cell}(\text{reader/siphon})
+&\in
+\{\mathrm{LG},\mathrm{LN}\}.
+\end{aligned}
+
+The gate:
+
+\begin{aligned}
+\mathrm{Gate}_{\mathrm{reader}}
+&=1\\
+&\Longleftrightarrow
+\mathrm{Loss}(a)=0
+\;\land\;
+\mathrm{Retry}(a)=0
+\;\land\;
+N_{\mathrm{processed}}\le N_{\max}\\
+&\land\;
+C_{\mathrm{cpu}}(a)\le H_{\mathrm{reader}}
+\;\land\;
+\mathrm{Cell}(\mathrm{reader})\in\{\mathrm{LG},\mathrm{LN}\}.
+\end{aligned}

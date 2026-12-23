@@ -14,8 +14,26 @@ import re
 import threading
 import time
 
+import config
+import reader_budget
+import reader_fitness
+
 TRACE = "/sys/kernel/tracing"
 EVENTS = ("sched/sched_switch", "raw_syscalls/sys_enter")
+
+
+def _percentile(values: list[int], pct: int) -> int:
+    """Nearest-rank percentile of a list of ints. Empty list is 0.
+
+    Used for read-to-decision latency rather than the mean, because one slow line
+    in a window of thousands should not be averaged away: the cutoff is a
+    guarantee about the worst read, not about the typical one.
+    """
+    if not values:
+        return 0
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, (pct * len(ordered)) // 100))
+    return ordered[index]
 
 # #region agent log
 # The daemon runs with `ProtectHome=read-only`, so it cannot write under /home.
@@ -86,6 +104,29 @@ class Trace:
                 self._self_pids.add(int(tid))
         except OSError:
             pass
+
+        # ---- lawful reader state ------------------------------------------
+        # The architecture is chosen by F-053, not fixed at construction. Until
+        # one window has been measured there is no selection, and the reader runs
+        # the first candidate as a probe rather than pretending it has evidence.
+        self._candidate = None
+        self._selection = None
+        self._last_metrics = None
+        self._window_started_ns = 0
+        self._window_processed = 0
+        self._window_latencies: list[int] = []
+        self._window_correct = 0
+        self._window_total = 0
+        self._budget = None
+        self._n_max = None
+        self._cut_off_this_window = False
+        # Metrics for every candidate measured so far, keyed by candidate. This is
+        # what F-053 scores: a candidate enters the set only once it has a real
+        # measurement, so selection never rests on a guess.
+        self._measured: dict = {}
+        # The reader's own tid, so `reader_budget` measures this thread and not
+        # the daemon. Filled in at the top of `_run`.
+        self._tid = 0
 
     def _is_self(self, pid):
         return pid in self._self_pids
@@ -187,6 +228,25 @@ class Trace:
             "fh": str(self._fh), "closed": getattr(self._fh, "closed", None),
         }, "H3")
         # #endregion
+
+        # The reader's own tid, so `reader_budget` measures this thread rather than
+        # the whole daemon. F-053's `size(a)` is this thread's CPU, and using the
+        # process total would dilute a busy reader across every idle thread.
+        self._tid = reader_budget._current_tid()
+        config.READER_THREAD_TID = self._tid
+
+        # F-046's bound, computed once: it depends only on constants.
+        self._n_max = reader_fitness.throughput_bound()
+
+        self._window_started_ns = time.monotonic_ns()
+        first_sample = reader_budget.sample(self._tid)
+
+        # The first candidate is a probe, not a selection. F-053 needs measured
+        # metrics and there are none yet, so the reader runs a bounded candidate
+        # for one window purely to produce the evidence `select` scores.
+        probe = reader_fitness.CANDIDATES[0] if reader_fitness.CANDIDATES else None
+        self._candidate = probe
+
         for line in self._fh:
             # #region agent log
             _iterations += 1
@@ -210,6 +270,18 @@ class Trace:
                     "sample": line[:120].strip(),
                 }, "H2")
             # #endregion
+
+            # F-049/F-050: a window that went past the cutoff is closed and the
+            # reader sleeps to the next window boundary. It does not re-read, and
+            # it does not retry the candidate that failed. This is the mechanism
+            # that stops a busy feed from turning into a busy loop.
+            if self._cut_off_this_window:
+                reader_budget.pause_until_next_window(
+                    self._window_started_ns, config.READER_WINDOW_S)
+                self._begin_window()
+                first_sample = reader_budget.sample(self._tid)
+                continue
+
             # A filter of zero pids means the kernel is emitting for the whole
             # machine. Parsing 45,000 lines a second to discard 99.9997% of them is
             # how this daemon burned a core for twenty minutes. When there is
@@ -217,14 +289,29 @@ class Trace:
             if not self.pids:
                 time.sleep(0.05)
                 continue
+
             m = _LINE.match(line)
             if not m:
                 continue
             # #region agent log
             _matched += 1
             # #endregion
+
+            # F-046: cap intake per window. A feed that outruns the bound is read
+            # no further this window; the excess is dropped rather than queued,
+            # because queueing it would move the cost into the next window and
+            # make every measurement a lie.
+            if self._window_processed >= self._n_max:
+                self._finish_window(first_sample, over_throughput=True)
+                reader_budget.pause_until_next_window(
+                    self._window_started_ns, config.READER_WINDOW_S)
+                self._begin_window()
+                first_sample = reader_budget.sample(self._tid)
+                continue
+
             rest = m.group("rest")
             event = m.group("event")
+            decided_at = time.monotonic_ns()
             try:
                 if event == "sched_switch":
                     prev = _PREV.search(rest)
@@ -237,14 +324,183 @@ class Trace:
                         # event, so counting its own switches is a feedback loop.
                         if not (self._is_self(a) or self._is_self(b)):
                             self.on_switch(a, b)
+                            self._record_processed(decided_at, m.group("ts"))
                 elif event == "sys_enter":
                     nr = _NR.search(rest)
                     if nr:
                         src = int(m.group("pid"))
                         if not self._is_self(src):
                             self.on_syscall(src, int(nr.group(1)))
+                            self._record_processed(decided_at, m.group("ts"))
             except (ValueError, RuntimeError):
                 continue
+
+            # The window is also bounded by wall clock, so a quiet feed still
+            # produces a measurement rather than waiting forever for the event
+            # count to fill.
+            if time.monotonic_ns() - self._window_started_ns >= int(
+                    config.READER_WINDOW_S * 1e9):
+                self._finish_window(first_sample)
+                reader_budget.pause_until_next_window(
+                    self._window_started_ns, config.READER_WINDOW_S)
+                self._begin_window()
+                first_sample = reader_budget.sample(self._tid)
+
+    # ---- window bookkeeping ---------------------------------------------
+
+    def _record_processed(self, decided_at_ns: int, ts_field: str) -> None:
+        """Count one classified event and record its read-to-decision latency."""
+        self._window_processed += 1
+        try:
+            emitted_ns = int(float(ts_field) * 1e9)
+        except (TypeError, ValueError):
+            return
+        latency = decided_at_ns - emitted_ns
+        if 0 <= latency < 60_000_000_000:
+            self._window_latencies.append(latency)
+
+    def _begin_window(self) -> None:
+        """Reset the window accumulators. Called after every close."""
+        self._window_started_ns = time.monotonic_ns()
+        self._window_processed = 0
+        self._window_latencies = []
+        self._window_correct = 0
+        self._window_total = 0
+        self._cut_off_this_window = False
+
+    def _finish_window(self, first_sample, over_throughput: bool = False) -> None:
+        """Measure the window, apply F-049/F-050, and re-select under F-053.
+
+        Order matters and is deliberate:
+
+          1. measure this thread's CPU over the window (C_cpu)
+          2. take the latency as the p95 of what was actually observed
+          3. apply F-049: over budget or past tau_2 closes the window with
+             Loss = bottom and Retry = 0, and sets `_cut_off_this_window` so the
+             loop sleeps rather than re-reading
+          4. score the candidate with F-052 and record its metrics
+          5. run F-053 over the bounded set with everything measured so far
+        """
+        second_sample = reader_budget.sample(self._tid)
+        decision = reader_budget.decide(first_sample, second_sample)
+        self._budget = decision
+
+        latency_ns = _percentile(self._window_latencies, 95) if self._window_latencies else 0
+        # The log-loss and accuracy the fitness needs. The classifier owns the
+        # ground truth, so when it has not reported, the metrics are absent and
+        # the candidate is not scored -- selecting on an invented accuracy is the
+        # silent default this repository forbids.
+        accuracy, log_loss = self._classification_quality()
+        if accuracy is None:
+            self._last_metrics = None
+            self._selection = reader_fitness.Selection(
+                ok=False,
+                reason="classification accuracy not reported this window",
+                considered=len(reader_fitness.CANDIDATES),
+            )
+            return
+
+        metrics = reader_fitness.CandidateMetrics(
+            cpu_ns=decision.cpu_ns,
+            latency_ns=latency_ns,
+            log_loss=log_loss,
+            accuracy=accuracy,
+            processed=self._window_processed,
+        )
+        self._last_metrics = metrics
+
+        # F-049/F-050 on the measured window.
+        past_cutoff = (reader_fitness.hard_cutoff(metrics)
+                       or not decision.ok)
+        if past_cutoff:
+            self._cut_off_this_window = True
+            self._selection = reader_fitness.Selection(
+                ok=False,
+                reason=(decision.reason or
+                        f"latency {latency_ns}ns past cutoff "
+                        f"{config.READER_LATENCY_CUTOFF_NS}ns"),
+                considered=len(reader_fitness.CANDIDATES),
+            )
+            return
+
+        if over_throughput:
+            # F-046 closed the window. That is a cap, not a failure: the reader did
+            # its bounded work and the excess was dropped. Record it and continue.
+            self._cut_off_this_window = False
+
+        # Score every candidate measured so far, then re-select.
+        self._measured[self._candidate] = metrics
+        self._selection = reader_fitness.select(
+            reader_fitness.Workload(events_per_window=self._window_processed),
+            metrics=self._measured,
+        )
+        if self._selection.ok and self._selection.candidate is not None:
+            self._candidate = self._selection.candidate
+
+    def _classification_quality(self) -> tuple[float | None, float]:
+        """Accuracy and log-loss for this window, or None when unreported.
+
+        The taxonomy owns the ground truth, and this module does not invent it.
+        A reader that reports a fabricated accuracy would select itself into a
+        candidate that looks good and classifies badly, which is the failure this
+        whole path exists to prevent.
+        """
+        hook = getattr(self, "on_quality", None)
+        if hook is None:
+            return None, 0.0
+        try:
+            result = hook()
+        except Exception:
+            return None, 0.0
+        if result is None:
+            return None, 0.0
+        accuracy, log_loss = result
+        return float(accuracy), float(log_loss)
+
+    def reader_state(self) -> dict:
+        """The reader's contribution to the bundle.
+
+        Always returns a dict with a `status`, because `bundle.validate()` rejects
+        a `fired` status with no measured CPU and a `not_run` status with no
+        reason. Returning an empty dict here would be a silent default.
+        """
+        if self._selection is None:
+            return {
+                "status": "not_run",
+                "reason": "no window has closed yet",
+                "cell": "LG",
+            }
+
+        if not self._selection.ok and self._last_metrics is None:
+            return {
+                "status": "not_run",
+                "reason": self._selection.reason or "no candidate selected",
+                "cell": "LG",
+                "n_max": self._n_max,
+            }
+
+        metrics = self._last_metrics
+        decision = self._budget
+        return {
+            "status": "fired" if metrics is not None else "not_run",
+            "selected": (self._candidate.describe()
+                         if self._candidate is not None else None),
+            "cpu_ns": metrics.cpu_ns if metrics else 0,
+            "latency_ns": metrics.latency_ns if metrics else 0,
+            "log_loss": metrics.log_loss if metrics else 0.0,
+            "processed": metrics.processed if metrics else 0,
+            "n_max": self._n_max,
+            "loss": reader_fitness.loss_of(metrics) if metrics else 0,
+            "retry": reader_fitness.retry_of(metrics) if metrics else 0,
+            "fraction": decision.fraction if decision else 0.0,
+            "budget_ns": config.READER_CPU_BUDGET_NS,
+            "cutoff_ns": config.READER_LATENCY_CUTOFF_NS,
+            # The reader enforces the budget and the cutoff and does not grow, so
+            # it is Lawful Good. Named explicitly rather than defaulted.
+            "cell": "LG",
+            "reason": "" if self._selection.ok else self._selection.reason,
+            "rejected": self._selection.rejected,
+        }
 
     def stop(self):
         self._stop = True

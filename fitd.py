@@ -60,12 +60,65 @@ class Fit:
         self.written = {}          # control path -> last value written
         self.usage_last = {}       # cgroup -> (monotonic, usage_usec)
         self.trace = trfeed.Trace(self.on_switch, self.on_syscall)
+        # Hand the reader to the execution plane so its own cost can be measured
+        # and budgeted. Without this the plane's reader tick has no source to
+        # report on and says "no trace reader attached" forever -- the budget gate
+        # exists but nothing feeds it, which is exactly the silent default this
+        # project refuses. The plane is constructed above; this is the one line
+        # that connects the two halves.
+        self.plane.attach_reader(self.trace)
+        # The accuracy F-053 selects under. It is the predictor's measured hit
+        # rate, which the daemon already computes and publishes as
+        # `predict_hit_rate`; a reader that selects on an invented accuracy would
+        # pick a candidate that looks good and classifies badly, so this hook is
+        # the only thing that lets the reader select at all.
+        #
+        # The log-loss is derived from the same figure rather than guessed: with
+        # accuracy `a`, the cross-entropy of a binary prediction is
+        # -(a*ln(a) + (1-a)*ln(1-a)), which is zero at perfect accuracy and grows
+        # as it degrades. That is the honest reading of "how wrong were we".
+        self.trace.on_quality = self._reader_quality
         self.feed_ok = False
         self.ticks = 0
         self.foreground = None
         self.last_pred = {}        # pid -> tuple of predicted numbers
         self.want_warm = {}        # pid -> (class, predicted tuple)
         self.page_kb = self._page_kb()
+
+    def _reader_quality(self):
+        """Accuracy and log-loss for the reader's fitness, from the predictor.
+
+        Returns None when the predictor has no measurement yet, which makes the
+        reader report `not_run` with a reason instead of selecting on a number
+        that does not exist. That is the behaviour the whole path is built around:
+        no silent default, ever.
+
+        Log-loss is the binary cross-entropy implied by the measured accuracy, not
+        a second independent measurement. The daemon tracks whether its prediction
+        was right, not a probability distribution over classes, so cross-entropy is
+        the correct summary of that one number and inventing a richer one would be
+        fiction.
+        """
+        import math
+
+        try:
+            rate = float(self.predictor.hit_rate())
+        except Exception:
+            return None
+        # A predictor that has made no predictions reports 0.0, which is
+        # indistinguishable from "always wrong". Require at least one observation
+        # before treating it as a measurement.
+        try:
+            observed = int(getattr(self.predictor, "size", lambda: 0)())
+        except Exception:
+            observed = 0
+        if observed <= 0:
+            return None
+
+        accuracy = min(max(rate, 1e-9), 1.0 - 1e-9)
+        log_loss = -(accuracy * math.log(accuracy)
+                     + (1.0 - accuracy) * math.log(1.0 - accuracy))
+        return accuracy, log_loss
 
     @staticmethod
     def _page_kb():
@@ -749,6 +802,24 @@ class Fit:
                         self.delta.boost if self.delta else bundle.BoostState(
                             status="not_run",
                             reason="no tick has run; the boost is evaluated per tick",
+                        )
+                    ),
+                    # The lawful side. Same treatment as the boost: the dataclass
+                    # goes straight through so `validate()` reads `.status`,
+                    # `.cell`, `.cpu_ns`, and `.retry` without a translation step.
+                    # The fallbacks carry reasons because a `not_run` without one
+                    # is rejected -- which is the point, and why they cannot be
+                    # bare defaults here.
+                    reader=(
+                        self.delta.reader if self.delta else bundle.ReaderState(
+                            status="not_run",
+                            reason="no tick has run; the reader selects per window",
+                        )
+                    ),
+                    siphon=(
+                        self.delta.siphon if self.delta else bundle.SiphonState(
+                            status="not_run",
+                            reason="no tick has run; the siphon sends per tick",
                         )
                     ),
                 ),

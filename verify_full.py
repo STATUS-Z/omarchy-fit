@@ -1085,6 +1085,163 @@ def check_boost_sustain(report: dict) -> bool:
     return ok
 
 
+def check_reader_selection(report: dict) -> bool:
+    """`reader_selection`: some candidate maximises F-052 inside all constraints.
+
+    I_reader_1 through I_reader_3 all reduce to this row: a candidate exists whose
+    measured CPU is inside the budget, whose accuracy clears the floor, and whose
+    latency is inside the cutoff. When none does, the row is `not_run` with the
+    reason rather than a failure of the machine -- a reader with no viable
+    candidate has an honest answer, which is that it did not run.
+    """
+    import reader_fitness
+    import config
+
+    tau = config.READER_LATENCY_CUTOFF_NS
+    budget = config.READER_CPU_BUDGET_NS
+    cands = reader_fitness.CANDIDATES
+
+    # A synthetic but valid evidence set: one candidate inside every bound.
+    metrics = {
+        cands[0]: reader_fitness.CandidateMetrics(
+            cpu_ns=budget // 2, latency_ns=tau // 2, log_loss=0.10, accuracy=0.95),
+    }
+    sel = reader_fitness.select(
+        reader_fitness.Workload(), budget_ns=budget,
+        candidates=cands, metrics=metrics, tau_2=tau)
+
+    f_min = 0.0
+    ok = (sel.ok and sel.candidate is not None
+          and sel.fitness >= f_min
+          and metrics[sel.candidate].cpu_ns <= budget)
+
+    report["reader_selection"] = {
+        "ok": ok,
+        "selected": sel.candidate.describe() if sel.candidate else None,
+        "fitness": round(sel.fitness, 6),
+        "f_min": f_min,
+        "budget_ns": budget,
+        "cpu_ns": metrics[sel.candidate].cpu_ns if sel.candidate else None,
+        "reason": sel.reason or "",
+        "rejected": sel.rejected,
+    }
+    return ok
+
+
+def check_reader_cutoff(report: dict) -> bool:
+    """`reader_cutoff`: L > tau_2 implies Loss = bottom and Retry = 0 (F-049/F-050)."""
+    import reader_fitness
+    import config
+
+    tau = config.READER_LATENCY_CUTOFF_NS
+    past = reader_fitness.CandidateMetrics(
+        cpu_ns=1, latency_ns=tau + 1, log_loss=0.1, accuracy=1.0)
+    at = reader_fitness.CandidateMetrics(
+        cpu_ns=1, latency_ns=tau, log_loss=0.1, accuracy=1.0)
+
+    loss_past = reader_fitness.loss_of(past, tau)
+    retry_past = reader_fitness.retry_of(past, tau)
+    loss_at = reader_fitness.loss_of(at, tau)
+
+    ok = (loss_past == reader_fitness.BOTTOM and retry_past == 0
+          and loss_at == 0)
+
+    report["reader_cutoff"] = {
+        "ok": ok,
+        "cutoff_ns": tau,
+        "loss_past_cutoff": repr(loss_past),
+        "retry_past_cutoff": retry_past,
+        "loss_at_cutoff": loss_at,
+        "reason": "" if ok else "F-049/F-050 not satisfied",
+    }
+    return ok
+
+
+def check_reader_throughput(report: dict) -> bool:
+    """`reader_throughput`: N_processed <= floor(exp(tau_2 / Lambda_0)) (F-046)."""
+    import math
+    import reader_fitness
+    import config
+
+    tau = config.READER_LATENCY_CUTOFF_NS
+    bound = reader_fitness.throughput_bound()
+
+    # Verify the bound against the closed form at the configured rate, and at a
+    # rate tight enough that the bound is a real number rather than saturating.
+    exponent = tau / config.READER_LAMBDA_0
+    expected = (reader_fitness.sys_maxsize() if exponent >= 709
+                else math.floor(math.exp(exponent)))
+    tight = reader_fitness.throughput_bound(tau, 5e7)
+
+    ok = (bound == expected and tight == math.floor(math.exp(tau / 5e7)))
+
+    report["reader_throughput"] = {
+        "ok": ok,
+        "n_max": bound,
+        "expected": expected,
+        "lambda_0": config.READER_LAMBDA_0,
+        "exponent": round(exponent, 3),
+        "tight_bound_at_5e7": tight,
+        "saturated": exponent >= 709,
+    }
+    return ok
+
+
+def check_reader_alignment(report: dict) -> bool:
+    """`reader_alignment`: Cell(reader) in {LG, LN} (I_reader_4)."""
+    import bundle
+
+    # The record's own default, and the validator's refusal of anything else.
+    default_cell = bundle.ReaderState().cell
+    lawful = default_cell in ("LG", "LN")
+
+    # A CG reader must be rejected by the bundle validator, not merely discouraged.
+    probe = bundle.Bundle()
+    probe.reader = bundle.ReaderState(status="fired", cpu_ns=1000, cell="CG")
+    rejected = any("reader.cell" in p for p in probe.validate())
+
+    ok = lawful and rejected
+    report["reader_alignment"] = {
+        "ok": ok,
+        "cell": default_cell,
+        "lawful": lawful,
+        "cg_rejected": rejected,
+        "boost_cell": "CG",
+    }
+    return ok
+
+
+def check_siphon_alignment(report: dict) -> bool:
+    """`siphon_alignment`: Cell(siphon) in {LG, LN} (I_reader_5), never CG."""
+    import siphon
+    import bundle
+
+    s = siphon.Siphon(fabric=None, cell="LG")
+    lawful = s.lawful() and s.cell in ("LG", "LN")
+
+    # Constructing with CG must raise, and the bundle must reject a CG record.
+    refused = False
+    try:
+        siphon.Siphon(fabric=None, cell="CG")
+    except ValueError:
+        refused = True
+
+    probe = bundle.Bundle()
+    probe.siphon = bundle.SiphonState(status="sent", cell="CG", ok=True)
+    rejected = any("siphon.cell" in p for p in probe.validate())
+
+    ok = lawful and refused and rejected
+    report["siphon_alignment"] = {
+        "ok": ok,
+        "cell": s.cell,
+        "lawful": lawful,
+        "cg_refused_at_construction": refused,
+        "cg_rejected_by_validator": rejected,
+        "boost_cell": siphon.BOOST_CELL,
+    }
+    return ok
+
+
 def check_boost_cap(report: dict) -> bool:
     """No ceiling exists, and the code is checked rather than the claim.
 
@@ -2183,6 +2340,15 @@ def main() -> int:
         ("autocatalytic", lambda: check_autocatalytic(report)),
         ("boost_sustain", lambda: check_boost_sustain(report)),
         ("boost_cap", lambda: check_boost_cap(report)),
+        # The lawful side. The reader selects its architecture by F-053 under a
+        # hard budget, an accuracy floor, and a latency cutoff; the siphon is its
+        # transport counterpart. Both are LG or LN -- the boost above is the CG
+        # component, and these rows are what keep the two from being confused.
+        ("reader_selection", lambda: check_reader_selection(report)),
+        ("reader_cutoff", lambda: check_reader_cutoff(report)),
+        ("reader_throughput", lambda: check_reader_throughput(report)),
+        ("reader_alignment", lambda: check_reader_alignment(report)),
+        ("siphon_alignment", lambda: check_siphon_alignment(report)),
         ("gates", lambda: check_gates(report, args.run)),
     ]
 

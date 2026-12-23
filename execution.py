@@ -68,6 +68,12 @@ class BundleDelta:
     # validator can read `.status` and `.rate` without a translation step.
     boost: bundle.BoostState = field(default_factory=bundle.BoostState)
 
+    # The lawful side. A `ReaderState` and a `SiphonState` for the same reason the
+    # boost is typed: the validator reads `.status`, `.cell`, `.cpu_ns`, and
+    # `.retry` directly, and a dict would let a missing key pass as absent.
+    reader: bundle.ReaderState = field(default_factory=bundle.ReaderState)
+    siphon: bundle.SiphonState = field(default_factory=bundle.SiphonState)
+
     # Why a producer was skipped, keyed by field name. An empty dict means every
     # producer ran. This is what makes "no silent defaults" checkable.
     reasons: dict[str, str] = field(default_factory=dict)
@@ -234,6 +240,74 @@ class ExecutionPlane:
             self._dispatcher = None
             self._reasons["boost"] = f"{type(exc).__name__}: {exc}"
 
+        # The lawful reader. Its architecture is chosen by F-053 at runtime, so
+        # what is created here is only the state that outlives a tick: the measured
+        # metrics per candidate, and the last selection. Nothing is measured until
+        # a window closes, and until then the bundle records `not_run` with a
+        # reason rather than a default.
+        try:
+            import reader_fitness
+
+            self._reader_fitness = reader_fitness
+            self._reader_measured: dict = {}
+            self._reader_selection = None
+            self._reader_last = None
+            self._reader_reasons: list[str] = []
+        except Exception as exc:  # noqa: BLE001
+            self._reader_fitness = None
+            self._reader_measured = {}
+            self._reader_selection = None
+            self._reader_last = None
+            self._reasons["reader"] = f"{type(exc).__name__}: {exc}"
+
+        # The lawful transport channel. Constructed with the transport when one is
+        # open, so its receipts describe a real peer count rather than zero.
+        #
+        # `Siphon` reads `peers` and `capacity()` from whatever it is given. The
+        # transport object exposes neither, so it is wrapped in a small adapter
+        # rather than being passed raw: a Siphon that silently read zero peers off
+        # the wrong object would report a truthful-looking receipt about nothing.
+        try:
+            import siphon
+
+            class _TransportPeers:
+                """Adapter giving `Siphon` the two members it reads.
+
+                `peers` comes from the plane's tracked count, and `capacity()` is
+                the transport's own figure when it publishes one. Both are read at
+                call time, so a receipt reflects the fabric as it is when the send
+                happens rather than when the plane started.
+                """
+
+                def __init__(self, plane):
+                    self._plane = plane
+
+                @property
+                def peers(self):
+                    return len(getattr(self._plane, "_transport_peers", ()) or ())
+
+                def capacity(self):
+                    transport = getattr(self._plane, "_transport", None)
+                    for name in ("capacity", "usable_capacity"):
+                        member = getattr(transport, name, None)
+                        if member is None:
+                            continue
+                        try:
+                            return float(member() if callable(member) else member)
+                        except (TypeError, ValueError):
+                            continue
+                    return 0.0
+
+            adapter = (_TransportPeers(self)
+                       if getattr(self, "_transport", None) is not None else None)
+            # Cell LG: it enforces the budget and the cutoff and does not grow.
+            self._siphon = siphon.Siphon(fabric=adapter, cell="LG")
+            self._siphon_last = None
+        except Exception as exc:  # noqa: BLE001
+            self._siphon = None
+            self._siphon_last = None
+            self._reasons["siphon"] = f"{type(exc).__name__}: {exc}"
+
         return self
 
     # ---- per tick --------------------------------------------------------
@@ -268,6 +342,11 @@ class ExecutionPlane:
         self._tick_alignment(delta, weights or {})
         self._tick_upgrade(delta)
         self._tick_boost(delta, weights or {}, deadlines, graph)
+        # The lawful side. Both run after the boost so the fabric the siphon sees
+        # is the one the boost just adjusted, and before replay so a replay sees
+        # the same reader decision the live tick made.
+        self._tick_reader(delta, weights or {})
+        self._tick_siphon(delta)
         self._tick_replay(delta, weights or {})
 
         delta.elapsed_ms = (time.monotonic() - started) * 1000.0
@@ -586,6 +665,152 @@ class ExecutionPlane:
                 delta.reasons.setdefault("upgrade", "no bracket state")
         except Exception as exc:  # noqa: BLE001
             delta.reasons["upgrade"] = f"{type(exc).__name__}: {exc}"
+
+    # ---- lawful reader ---------------------------------------------------
+
+    def attach_reader(self, source) -> None:
+        """Give the plane the trace reader whose cost it is to budget.
+
+        Called once, after the daemon has built both halves. Kept as an explicit
+        hand-off rather than a constructor argument because the plane is built
+        before the trace: the trace's callbacks reach back into the plane's tick,
+        so constructing them in the other order would need a forward reference.
+        """
+        self._reader_source = source
+
+    def _tick_reader(self, delta: BundleDelta, weights: dict[str, int]) -> None:
+        """Record the reader's F-053 selection and its F-049/F-050 verdict.
+
+        Bounded work only: reading a handful of already-computed fields and, at
+        most, one `select()` over the bounded candidate set. Nothing here samples
+        CPU, reads trace_pipe, or sleeps -- the measuring happens on the reader
+        thread over its own window, and this tick only records what that window
+        produced.
+
+        `status="not_run"` with a reason is the correct answer until a window has
+        closed. A reader that has not measured itself cannot be certified under
+        budget, and saying so is what keeps the gate honest.
+        """
+        if self._reader_fitness is None:
+            delta.reasons["reader"] = self._reasons.get("reader", "not loaded")
+            delta.reader = bundle.ReaderState(
+                status="not_run", reason="reader_fitness not loaded", cell="LG")
+            return
+
+        source = getattr(self, "_reader_source", None)
+        if source is None or not hasattr(source, "reader_state"):
+            delta.reader = bundle.ReaderState(
+                status="not_run",
+                reason="no trace reader attached",
+                cell="LG",
+                budget_ns=self._reader_fitness.config.READER_CPU_BUDGET_NS,
+                cutoff_ns=self._reader_fitness.config.READER_LATENCY_CUTOFF_NS,
+            )
+            delta.reasons.setdefault("reader", "no trace reader attached")
+            return
+
+        try:
+            state = source.reader_state()
+        except Exception as exc:  # noqa: BLE001
+            delta.reader = bundle.ReaderState(
+                status="not_run",
+                reason=f"{type(exc).__name__}: {exc}",
+                cell="LG",
+            )
+            delta.reasons["reader"] = f"{type(exc).__name__}: {exc}"
+            return
+
+        # Build the bundle record from the reader's own report. Every field is
+        # carried through rather than recomputed, so the bundle cannot disagree
+        # with the component that measured it.
+        delta.reader = bundle.ReaderState(
+            status=state.get("status", "not_run"),
+            selected=state.get("selected"),
+            cpu_ns=int(state.get("cpu_ns", 0) or 0),
+            latency_ns=int(state.get("latency_ns", 0) or 0),
+            log_loss=float(state.get("log_loss", 0.0) or 0.0),
+            processed=int(state.get("processed", 0) or 0),
+            n_max=int(state.get("n_max", 0) or 0),
+            loss=state.get("loss", 0),
+            retry=int(state.get("retry", 0) or 0),
+            fraction=float(state.get("fraction", 0.0) or 0.0),
+            budget_ns=int(state.get("budget_ns", 0) or 0),
+            cutoff_ns=int(state.get("cutoff_ns", 0) or 0),
+            cell=state.get("cell", "LG"),
+            reason=state.get("reason", ""),
+            rejected=state.get("rejected", {}) or {},
+        )
+
+        if delta.reader.status != "fired" and delta.reader.reason:
+            delta.reasons.setdefault("reader", delta.reader.reason)
+
+    # ---- lawful siphon ---------------------------------------------------
+
+    def _tick_siphon(self, delta: BundleDelta) -> None:
+        """Offer this tick's critical work to the fabric, and record the receipt.
+
+        The siphon moves work; it does not create capacity. So the normal receipt
+        has `peers_after == peers_before` and `ok=True`, which is exactly the
+        distinction from the boost that the alignment rests on.
+
+        When there is nothing to move, the state is `not_run` with a reason rather
+        than a zeroed receipt, because a receipt of zero units reads like a
+        successful transfer of nothing.
+        """
+        if self._siphon is None:
+            delta.siphon = bundle.SiphonState(
+                status="not_run",
+                reason=self._reasons.get("siphon", "siphon not loaded"),
+                cell="LG",
+            )
+            delta.reasons.setdefault("siphon", "siphon not loaded")
+            return
+
+        try:
+            import siphon as siphon_module
+
+            # The critical work this tick: the deadlines it must still meet. A
+            # tick with no deadlines has nothing to move and says so.
+            deadlines = getattr(self, "_last_deadlines", None) or {}
+            units = len(deadlines)
+            if units <= 0:
+                delta.siphon = bundle.SiphonState(
+                    status="not_run",
+                    reason="no critical work this tick",
+                    cell=self._siphon.cell,
+                )
+                delta.reasons.setdefault("siphon", "no critical work this tick")
+                return
+
+            deadline_ns = min(deadlines.values()) if deadlines else 0
+            receipt = self._siphon.send(
+                siphon_module.Critical(units=units, deadline_ns=int(deadline_ns)),
+                now_ns=time.monotonic_ns(),
+            )
+            self._siphon_last = receipt
+            stats = self._siphon.stats
+            delta.siphon = bundle.SiphonState(
+                status="sent" if receipt.ok else "refused",
+                units=receipt.units,
+                peers_before=receipt.peers_before,
+                peers_after=receipt.peers_after,
+                capacity_before=receipt.capacity_before,
+                capacity_after=receipt.capacity_after,
+                ok=receipt.ok,
+                cell=receipt.cell,
+                reason=receipt.reason,
+                sent_units=int(stats.get("sent_units", 0) or 0),
+                refused=int(stats.get("refused", 0) or 0),
+            )
+            if not receipt.ok and receipt.reason:
+                delta.reasons.setdefault("siphon", receipt.reason)
+        except Exception as exc:  # noqa: BLE001
+            delta.siphon = bundle.SiphonState(
+                status="not_run",
+                reason=f"{type(exc).__name__}: {exc}",
+                cell="LG",
+            )
+            delta.reasons["siphon"] = f"{type(exc).__name__}: {exc}"
 
     def _tick_replay(self, delta: BundleDelta, weights: dict[str, int]) -> None:
         """Record this tick so it can be replayed, and count the log.

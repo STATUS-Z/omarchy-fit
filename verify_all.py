@@ -330,7 +330,7 @@ def mode_power(report: dict) -> bool:
 
 
 MODES = ("structural", "contract", "transport", "identity", "behavioral",
-         "nas", "policy", "dht", "power", "boost", "all")
+         "nas", "policy", "dht", "power", "boost", "reader", "siphon", "all")
 
 
 def mode_boost(report: dict, live: bool = False) -> bool:
@@ -409,6 +409,19 @@ def main() -> int:
     elif args.mode == "all":
         report["nas"] = {"ok": None, "skipped": True,
                          "reason": "needs root; run: verify_all.py nas"}
+    if args.mode in ("reader", "siphon", "all"):
+        # The lawful side. The deterministic simulation is always run; the live
+        # window is opt-in for the same reason the boost probe is, because it
+        # needs a real reader thread and tracefs.
+        code, out = _run("verify_reader.py", ["reader_sim"])
+        report["reader"] = {"ok": code == 0, "output": out}
+        reader_ok = code == 0
+        if args.live and args.mode in ("reader", "all"):
+            code_l, out_l = _run("verify_reader.py", ["reader_live"])
+            report["reader_live"] = {"ok": code_l == 0, "output": out_l}
+            reader_ok = reader_ok and code_l == 0
+        results["reader"] = reader_ok
+
     if args.mode in ("boost", "all"):
         # The boost mode runs the deterministic simulation and, with `--live`,
         # one real window. `all` runs the simulation only: the live probe

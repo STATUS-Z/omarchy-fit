@@ -451,3 +451,56 @@ invariants:
     gate: autocatalytic
     status: active
     symbol: dispatch.LocalDispatcher.dispatch
+
+  # ---- lawful reader and siphon -------------------------------------------
+  # The reader is the component that can become the workload it measures, so its
+  # own cost is bounded by the same formulas that bound everything else. These
+  # five are the invariants the release claim rests on: a hard budget, a zero
+  # retry past the cutoff, a throughput cap, and two alignment cells that must
+  # not drift into the boost's Chaotic Good.
+
+  - id: I48-reader-budget-is-a-cutoff-not-a-clamp
+    statement: >
+      C_cpu(a) > H_reader implies Loss(a) = bottom. The budget is a constraint
+      F-053 selects under, not a target that is clamped after the fact, so a
+      candidate past it is discarded rather than slowed down.
+    gate: reader_cutoff
+    status: active
+    symbol: reader_fitness.hard_cutoff
+
+  - id: I49-reader-zero-retry-past-cutoff
+    statement: >
+      L(a) > tau_2 implies Retry(a) = 0. A read that took too long is discarded,
+      never re-attempted, and the reader sleeps to the next window boundary
+      instead of looping inside the current one.
+    gate: reader_cutoff
+    status: active
+    symbol: reader_budget.pause_until_next_window
+
+  - id: I50-reader-throughput-bounded
+    statement: >
+      N_processed <= floor(exp(tau_2 / Lambda_0)). Events beyond the bound are
+      dropped rather than queued, because queueing would move the cost into the
+      next window and make every measurement a lie.
+    gate: reader_throughput
+    status: active
+    symbol: reader_fitness.throughput_bound
+
+  - id: I51-reader-cell-is-lawful
+    statement: >
+      Cell(reader) in {LG, LN}. The reader enforces the budget and the cutoff and
+      does not grow itself, which is what distinguishes it from the boost. A CG
+      reader is rejected by bundle.validate(), not merely discouraged.
+    gate: reader_alignment
+    status: active
+    symbol: bundle.ReaderState.cell
+
+  - id: I52-siphon-cell-is-lawful
+    statement: >
+      Cell(siphon) in {LG, LN}. The siphon moves critical work into the fabric
+      under the same constraints and must not become a second boost: it refuses
+      to fabricate peer growth, and constructing it in the CG cell raises rather
+      than warning.
+    gate: siphon_alignment
+    status: active
+    symbol: siphon.Siphon.__init__
