@@ -47,11 +47,25 @@ def check_build(report: dict) -> bool:
     code, out = _run([os.path.join(ROOT, "bpf", "build.sh")], timeout=300)
     obj = os.path.join(ROOT, "bpf", "npc.o")
     built = os.path.exists(obj)
+    # Keep more than the last three lines. A compiler error spans several lines --
+    # the diagnostic, the source line, and a caret -- so a 3-line tail showed the
+    # source line and the caret while the diagnostic itself, the part that says
+    # what is wrong, fell off the top. That cost several CI cycles spent guessing
+    # at an error whose text was never captured.
+    lines = out.splitlines() if out else []
+    # Prefer the lines around the first "error:" if there is one, so the report
+    # carries the diagnostic rather than whatever happened to be last.
+    error_at = next((i for i, line in enumerate(lines) if "error:" in line), None)
+    if error_at is not None:
+        tail = lines[max(0, error_at - 2):error_at + 6]
+    else:
+        tail = lines[-12:]
     report["build"] = {
         "ok": code == 0 and built,
         "object": built,
         "size": os.path.getsize(obj) if built else 0,
-        "tail": out.splitlines()[-3:] if out else [],
+        "exit_code": code,
+        "tail": tail,
     }
     return code == 0 and built
 
