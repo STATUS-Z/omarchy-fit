@@ -176,6 +176,41 @@ else
   echo "note: boost_probe not built; the boost layer will record local headroom as unavailable"
 fi
 
+# ---- visualization --------------------------------------------------------
+#
+# omafit and the bar plugin live in this tree. The plugin belongs in the user's
+# Omarchy plugin dir, never /usr/share/omarchy.
+USER_NAME="${SUDO_USER:-$(id -un)}"
+USER_HOME=$(getent passwd "$USER_NAME" 2>/dev/null | cut -d: -f6)
+[ -n "$USER_HOME" ] || USER_HOME="${HOME:-/root}"
+PLUGIN_SRC="$ROOT/plugins/local.omafit.omafit"
+PLUGIN_DST="$USER_HOME/.config/omarchy/plugins/local.omafit.omafit"
+if [ -d "$PLUGIN_SRC" ]; then
+  install -d "$PLUGIN_DST"
+  cp -a "$PLUGIN_SRC/." "$PLUGIN_DST/"
+  if [ "$(id -u)" -eq 0 ] && [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+    chown -R "$USER_NAME:" "$PLUGIN_DST"
+  fi
+  echo "installed the omafit bar plugin at $PLUGIN_DST"
+fi
+
+if [ -d "$ROOT/omafit" ] && command -v cmake >/dev/null 2>&1; then
+  omafit_prefix="${OMAFIT_PREFIX:-$USER_HOME/.local}"
+  if [ ! -d "$ROOT/omafit/build" ]; then
+    cmake -S "$ROOT/omafit" -B "$ROOT/omafit/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
+  fi
+  cmake --build "$ROOT/omafit/build" -j"$(nproc 2>/dev/null || echo 2)" >/dev/null
+  cmake --install "$ROOT/omafit/build" --prefix "$omafit_prefix" >/dev/null
+  if [ "$(id -u)" -eq 0 ] && [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+    chown -R "$USER_NAME:" "$omafit_prefix/bin/omafit" \
+      "$omafit_prefix/share/applications/omafit.desktop" \
+      "$omafit_prefix/share/icons/hicolor/scalable/apps/omafit.svg" 2>/dev/null || true
+  fi
+  echo "installed omafit to $omafit_prefix"
+else
+  echo "note: omafit not built (need cmake); the bar plugin still watches bundle.json"
+fi
+
 # Record the kernel the BPF objects were built against, so a later skew is
 # detectable without waiting for the next upgrade to bracket it.
 uname -r > /var/lib/omarchy-fit/kernel-at-build 2>/dev/null || true

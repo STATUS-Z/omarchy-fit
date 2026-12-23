@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "id": "local.omafit.omafit",
+  "name": "Omarchy Fit",
+  "version": "1.1.0",
+  "author": "local",
+  "license": "GPL-3.0-or-later",
+  "description": "A running cat on the bar, tinted as a traffic light from the omarchy-fit monitor channel. Full green is running perfect. Full red is when running like shit. Hover for numbers; click opens omafit.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Omarchy Fit",
+    "description": "Running cat tinted green / yellow / red from the omarchy-fit reader. Full red is when running like shit. Left click opens omafit.",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "interval": 2,
+      "display": "cat",
+      "size": 22,
+      "clickCommand": "omarchy-launch-or-focus-tui omafit",
+      "bundlePath": "",
+      "showWhenStale": true
+    },
+    "schema": [
+      {
+        "key": "interval",
+        "type": "integer",
+        "label": "Fallback reload (seconds)",
+        "min": 1,
+        "max": 60,
+        "step": 1,
+        "defaultValue": 2,
+        "description": "The bundle is watched. This interval only re-reads if an atomic replace was missed."
+      },
+      {
+        "key": "display",
+        "type": "enum",
+        "label": "Display",
+        "options": [
+          "cat",
+          "cat+reader",
+          "reader"
+        ],
+        "defaultValue": "cat",
+        "description": "cat — traffic-light running cat; cat+reader — cat plus budget percent; reader — percent only."
+      },
+      {
+        "key": "size",
+        "type": "integer",
+        "label": "Sprite size",
+        "min": 8,
+        "max": 32,
+        "step": 1,
+        "defaultValue": 22
+      },
+      {
+        "key": "clickCommand",
+        "type": "string",
+        "label": "Left click runs",
+        "defaultValue": "omarchy-launch-or-focus-tui omafit"
+      },
+      {
+        "key": "bundlePath",
+        "type": "string",
+        "label": "Bundle path",
+        "defaultValue": "",
+        "description": "Empty reads /var/lib/omarchy-fit/bundle.json."
+      },
+      {
+        "key": "showWhenStale",
+        "type": "boolean",
+        "label": "Show when the daemon is not writing",
+        "defaultValue": true
+      }
+    ]
+  }
+}

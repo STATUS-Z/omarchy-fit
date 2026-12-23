@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Omarchy Fit
+Comment=One line on what it does
+Exec=omafit %f
+Icon=omafit
+Terminal=false
+Categories=Utility;
+StartupWMClass=omafit

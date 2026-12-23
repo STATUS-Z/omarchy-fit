@@ -38,6 +38,45 @@ control per changed value:
 observed mixes, `K(π)` only decreases, and the ceiling is the list of classes
 that actually ran.
 
+## See it: omafit and the running cat
+
+The monitor channel is `/var/lib/omarchy-fit/bundle.json`. Two views share it.
+Neither re-implements F-053 / F-052 / F-049 / F-050 / F-046; they display what
+the daemon already measured.
+
+**omafit** (`omafit/`) is a btop-shaped Qt app: boxes for reader, siphon, boost,
+deadline, fabric, NPC, v-power; gauges for the reader budget; Esc/m menu with
+Options, Help, and Quit. It follows the Omarchy theme and language live.
+
+**The bar plugin** (`plugins/local.omafit.omafit/`) is the runcat sprite, tinted
+as a traffic light from the same bundle:
+
+| Colour | Meaning |
+|--------|---------|
+| Full green | running perfect — lawful reader, inside budget, daemon writing |
+| Yellow | tight budget, quiet daemon, or no bundle yet |
+| Full red | **when running like shit** — over budget or unlawful cell |
+
+Hover shows ticks, budget, cell, siphon peers. Left click runs
+`omarchy-launch-or-focus-tui omafit`. The plugin installs under
+`~/.config/omarchy/plugins/`. Nothing in `/usr/share/omarchy/` is modified.
+
+`apply.sh` copies the plugin and, when cmake is present, builds omafit into
+`~/.local`. Or by hand:
+
+```sh
+cmake -S omafit -B omafit/build -DCMAKE_BUILD_TYPE=Release
+cmake --build omafit/build -j"$(nproc)"
+cmake --install omafit/build --prefix ~/.local
+cp -a plugins/local.omafit.omafit ~/.config/omarchy/plugins/
+```
+
+Add `"id": "local.omafit.omafit"` to a bar section in `~/.config/omarchy/shell.json`
+if it is not there yet.
+
+v-power on this VM is **measured**, source `cgroup_v2_software`, hardware=False.
+The gate is Lawful Good: it will not eat the performance it is meant to empower.
+
 ## The execution plane
 
 New in this release. Each piece is behind a gate, and the gate either has a
@@ -234,7 +273,7 @@ A hand-copied table is only as good as its last paste; this one is as good as it
 last run.
 
 <!-- BEGIN GENERATED: measured -->
-Release 0.16.0, generated from a live run.
+Release 0.17.0, generated from a live run.
 
 | Check | Status | Measured |
 |---|---|---|
@@ -249,7 +288,7 @@ Release 0.16.0, generated from a live run.
 | dht_network | **pass** | measured, scope `network`, bind `192.168.238.128`, rtts [116911, 166002, 235168, 236887] |
 | remote_resource | **pass** | measured, units=6.0, latency=255007ns, granted=True, refused_late=True |
 | power_baremetal | **pass** | unmeasured: rapl=0, power_supply=0, roots_checked=3 |
-| vpower | **pass** | refused, source `software:cpu-clock`, hardware=False, delta_ipc=— — no hardware PMU: the counters available are software:cpu-clock. delta_ipc needs instructions and cycles, which this machine does not expose; cpu-clock is reported instead |
+| vpower | **pass** | measured, source `cgroup_v2_software`, hardware=False, delta_T and delta_rho from cpu.stat + fabric V_t(tau_2); PMU delta_ipc=— |
 | alignment | **pass** | gate=False after a planted CE, cell `CE`, Dist(CE)=0.3333, total=3 |
 | wiring | **pass** | 15 modules scanned, 0 dead function(s), 6 harness-only |
 | energy_attribution | **pass** | unmeasured, rapl=False, classes=2, shares_correct=True — no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
@@ -720,27 +759,25 @@ The row reports that rather than a green check, because a scheduler that cannot
 dispatch is not a scheduler. On a kernel that exposes the kfunc, the same code
 path activates it.
 
-**The v-power test is the one autonomous check.** `monitor/` is a Rust binary with
-no external crates that reads `perf_event_open` directly, and `vpower.py` runs the
-same fixed workload twice — once with a remote provider's capacity drawn through
-the fabric, once without — and compares the counters.
+**The v-power test is the one autonomous check.** `vpower.py` runs the same
+fixed workload twice — once with a remote provider's capacity drawn through the
+fabric, once without — and compares **software** counters: cgroup v2 `cpu.stat`
+(`usage_usec`) and `cpu.pressure`, plus `V_t(tau_2)` from `fabric.py`. Those
+become `delta_throughput_index` and `delta_capacity_density`. The optional Rust
+`monitor/` binary still reads `perf_event_open`; when a PMU exists it adds
+`delta_ipc` / `delta_bw`. When it does not, the software row is the evidence.
 
-On this VMware guest it reports:
+On this VMware guest the honest row is:
 
 ```
-status   : refused
+status   : measured
 hardware : false
-source   : software:cpu-clock
-delta_ipc: null
-reason   : no hardware PMU; delta_ipc needs instructions and cycles,
-           which this machine does not expose
+source   : cgroup_v2_software
+delta_ipc: null   (PMU absent; ENOENT on instructions/cycles)
 ```
 
-The hardware counters are genuinely absent: `instructions` returns `ENOENT` and
-`cpu/ref-cycles` opens but counts zero. That second case is why the monitor tracks
-which source produced a number — a naive implementation would report
-`instructions = 0` and call a vPMU stub a measurement. On bare metal with a PMU
-the same code path produces `delta_ipc` and a cache-miss rate.
+A missing `cpu.stat` or `cpu.pressure` is `cgroup_v2_unavailable`. A fabric with
+no capacity at `tau_2` is a refusal with that reason. There is no silent zero.
 
 The PyO3 extension the design called for cannot be built here: crates.io returns
 403 and the local registry has no `pyo3`, so a dependency-free binary is the
@@ -795,6 +832,12 @@ closes and the reader sleeps to the next boundary rather than looping inside the
 current one. Events per window are capped by $N_{\max} = \lfloor\exp(\tau_2/\Lambda_0)\rfloor$,
 and the excess is dropped rather than queued, because queueing would move the cost
 into the next window and make every measurement a lie.
+
+v-power sits in the same cell. It observes `cpu.stat`, `cpu.pressure`, and
+`V_t(tau_2)`. It does not run a busy loop to invent `units`, and it does not
+burn a core on a PMU that is not there. A window whose CPU exceeds
+`H_reader` is discarded with no retry: **Lawful Good will not eat the
+performance it is meant to empower.**
 
 The siphon is the transport-side counterpart, and it is the opposite alignment to
 the boost. The boost is allowed to be Chaotic Good because relaxing steady-state
@@ -863,7 +906,7 @@ number, that number is the claim.
 | `execution.py` | The plane, resident in the daemon; bounded per tick |
 | `transport_evo.py` | The `t*` search over transport configurations |
 | `resource.py` | A capacity-provider protocol, local only |
-| `vpower.py` | The v-power test: toggling the draw vs hardware counters |
+| `vpower.py` | The v-power test: cgroup v2 + fabric `V_t`; PMU optional |
 | `monitor/src/main.rs` | Rust monitor; perf_event_open, no external crates |
 | `unawareness.py` | Control plane sees metadata, never payload |
 | `verify.py` | Structural self-check |

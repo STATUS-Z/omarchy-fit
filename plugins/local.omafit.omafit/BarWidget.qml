@@ -1,0 +1,321 @@
+import QtQuick
+import QtQuick.Effects
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "Model.js" as Model
+
+// Omarchy Fit — the runcat sprite, tinted as a traffic light off the
+// omarchy-fit monitor channel.
+//
+// Green: the reader is lawful and inside its budget (running perfect).
+// Yellow: tight budget, stale channel, or the daemon is quiet.
+// Red: over budget or unlawful — when running like shit.
+//
+// Left click opens omafit. Hover shows the numbers. The bundle is watched,
+// not polled, except for a slow fallback reload after an atomic replace.
+BarWidget {
+  id: root
+  moduleName: "local.omafit.omafit"
+
+  function stringSetting(name, fallback) {
+    var value = setting(name, fallback)
+    return value === undefined || value === null ? fallback : String(value).trim()
+  }
+
+  function boolSetting(name, fallback) {
+    var value = setting(name, fallback)
+    if (typeof value === "boolean") return value
+    var text = String(value).trim().toLowerCase()
+    if (["true", "1", "yes", "on"].indexOf(text) !== -1) return true
+    if (["false", "0", "no", "off"].indexOf(text) !== -1) return false
+    return fallback
+  }
+
+  readonly property string bundlePath: stringSetting("bundlePath", "") === ""
+    ? "/var/lib/omarchy-fit/bundle.json"
+    : stringSetting("bundlePath", "")
+  readonly property string clickCommand: stringSetting("clickCommand", "omarchy-launch-or-focus-tui omafit")
+  readonly property bool showWhenStale: boolSetting("showWhenStale", true)
+  readonly property string display: {
+    var want = String(setting("display", "cat")).trim().toLowerCase()
+    return ["cat", "cat+reader", "reader"].indexOf(want) === -1 ? "cat" : want
+  }
+  readonly property int spriteSize: Model.clampInt(setting("size", 22), 22, 8, 32)
+
+  property var bundle: ({})
+  property bool hasData: false
+  property string statusReason: ""
+  property real readerFraction: -1
+  property bool readerLawful: false
+  property bool siphonLawful: false
+  property bool boostFired: false
+  property int ticks: 0
+  property real ageSeconds: -1
+
+  FileView {
+    id: bundleFile
+    path: root.bundlePath
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.absorb(text())
+    onFileChanged: reload()
+    onLoadFailed: {
+      root.hasData = false
+      root.statusReason = qsTr("no bundle")
+      root.bundle = ({})
+    }
+  }
+
+  Timer {
+    interval: Math.max(1, Math.round(Number(setting("interval", 2)))) * 1000
+    running: true
+    repeat: true
+    onTriggered: bundleFile.reload()
+  }
+
+  function absorb(raw) {
+    if (!raw || raw.length === 0) {
+      hasData = false
+      statusReason = qsTr("empty bundle")
+      return
+    }
+    var doc
+    try {
+      doc = JSON.parse(raw)
+    } catch (e) {
+      hasData = false
+      statusReason = qsTr("bundle is not valid JSON")
+      return
+    }
+    if (doc === null || typeof doc !== "object") {
+      hasData = false
+      statusReason = qsTr("bundle is not an object")
+      return
+    }
+
+    bundle = doc
+    hasData = true
+    statusReason = ""
+    ticks = Number(doc.ticks || 0)
+
+    var reader = doc.reader
+    if (reader && typeof reader === "object") {
+      var budget = Number(reader.budget_ns || 0)
+      var cpu = Number(reader.cpu_ns || 0)
+      readerFraction = budget > 0 ? cpu / budget : -1
+      readerLawful = reader.cell === "LG" || reader.cell === "LN"
+    } else {
+      readerFraction = -1
+      readerLawful = false
+    }
+
+    var siphon = doc.siphon
+    siphonLawful = !!(siphon && typeof siphon === "object"
+                      && (siphon.cell === "LG" || siphon.cell === "LN"))
+    var boost = doc.boost
+    boostFired = !!(boost && typeof boost === "object" && boost.status === "fired")
+
+    if (typeof doc.updated === "string" && doc.updated.length > 0) {
+      var then = Date.parse(doc.updated)
+      ageSeconds = isNaN(then) ? -1 : Math.max(0, (Date.now() - then) / 1000)
+    } else {
+      ageSeconds = -1
+    }
+    root.updateTarget(false)
+  }
+
+  readonly property bool readerReported: readerFraction >= 0 || readerLawful
+  readonly property bool overBudget: readerFraction >= 0 && readerFraction > 1.0
+  readonly property bool unlawful: readerReported && !readerLawful
+  readonly property bool stale: ageSeconds > 60
+  readonly property bool shit: hasData && !stale && (overBudget || unlawful)
+  readonly property bool tight: hasData && !stale && !shit && readerFraction >= 0.8
+  readonly property bool perfect: hasData && !stale && readerLawful && readerFraction >= 0 && readerFraction < 0.8
+
+  // Full red is "when running like shit". Full green is running perfect.
+  readonly property color lightColor: {
+    if (shit) return "#ff0000"
+    if (!hasData || stale || tight) return "#e8ff00"
+    if (perfect) return "#00ff00"
+    return "#e8ff00"
+  }
+
+  readonly property int runLoad: {
+    if (shit) return 100
+    if (perfect) return Math.round(Math.max(8, readerFraction * 100))
+    if (tight) return 70
+    return 0
+  }
+
+  readonly property var builtinActiveFrames: [
+    Qt.resolvedUrl("assets/active/0.svg"),
+    Qt.resolvedUrl("assets/active/1.svg"),
+    Qt.resolvedUrl("assets/active/2.svg"),
+    Qt.resolvedUrl("assets/active/3.svg"),
+    Qt.resolvedUrl("assets/active/4.svg")
+  ]
+  readonly property var builtinIdleFrames: [Qt.resolvedUrl("assets/idle/0.svg")]
+  property int frameIndex: 0
+  property var ticker: Model.createTicker(400)
+  readonly property bool idlePose: !hasData || stale || runLoad === 0
+  readonly property var frames: idlePose ? builtinIdleFrames : builtinActiveFrames
+  readonly property int frameCount: frames.length
+  readonly property bool animating: frameCount > 1 && !idlePose
+  readonly property url currentFrame: frames[frameIndex % frameCount]
+
+  function updateTarget(immediate) {
+    root.ticker.setTarget(
+      Model.animationCycleMs(root.runLoad, 180, 1100, 2),
+      immediate === true
+    )
+  }
+
+  function stepFrame() {
+    if (!root.animating) {
+      root.frameIndex = 0
+      return
+    }
+    var result = root.ticker.advanceTo(Date.now(), root.frameCount)
+    root.frameIndex = result.index
+    frameTimer.interval = result.nextDelayMs
+  }
+
+  Timer {
+    id: frameTimer
+    repeat: true
+    running: root.animating
+    onTriggered: root.stepFrame()
+  }
+
+  onAnimatingChanged: {
+    root.ticker = Model.createTicker(400)
+    root.updateTarget(true)
+    root.stepFrame()
+  }
+
+  function tooltipText() {
+    if (!hasData)
+      return qsTr("omarchy-fit: %1").arg(statusReason)
+
+    var lines = []
+    lines.push(qsTr("ticks %1 · %2").arg(ticks).arg(ageText()))
+    if (shit)
+      lines.push(qsTr("when running like shit"))
+    else if (perfect)
+      lines.push(qsTr("running perfect"))
+    else if (stale)
+      lines.push(qsTr("daemon not writing (older than a minute)"))
+    else
+      lines.push(qsTr("tight budget"))
+
+    if (readerFraction >= 0) {
+      lines.push(qsTr("reader %1% of budget").arg(Math.round(readerFraction * 100)))
+      if (bundle.reader && bundle.reader.latency_ns !== undefined
+          && bundle.reader.cutoff_ns !== undefined)
+        lines.push(qsTr("latency %1 ms of %2 ms")
+          .arg((Number(bundle.reader.latency_ns) / 1e6).toFixed(1))
+          .arg((Number(bundle.reader.cutoff_ns) / 1e6).toFixed(0)))
+      lines.push(qsTr("cell %1").arg(String(bundle.reader.cell || "—")))
+    } else {
+      lines.push(qsTr("reader not reported"))
+    }
+
+    if (bundle.siphon && typeof bundle.siphon === "object")
+      lines.push(qsTr("siphon %1 · %2 → %3 peers")
+        .arg(String(bundle.siphon.cell || "—"))
+        .arg(Number(bundle.siphon.peers_before || 0))
+        .arg(Number(bundle.siphon.peers_after || 0)))
+
+    if (boostFired) lines.push(qsTr("boost fired (CG)"))
+    if (clickCommand !== "") lines.push(qsTr("Left: open omafit"))
+    return lines.join("\n")
+  }
+
+  function ageText() {
+    if (ageSeconds < 0) return qsTr("no timestamp")
+    var s = Math.round(ageSeconds)
+    if (s < 60) return qsTr("%1s ago").arg(s)
+    var m = Math.round(s / 60)
+    if (m < 60) return qsTr("%1 min ago").arg(m)
+    var h = Math.round(m / 60)
+    if (h < 24) return qsTr("%1 h ago").arg(h)
+    return qsTr("%1 d ago").arg(Math.round(h / 24))
+  }
+
+  function launchCommand() {
+    if (clickCommand === "") return
+    root.bar.run(clickCommand)
+  }
+
+  IpcHandler {
+    target: "local.omafit.omafit"
+    function refresh(): void { bundleFile.reload() }
+    function status(): string {
+      if (!root.hasData) return "no data · " + root.statusReason
+      if (root.shit) return "when running like shit"
+      if (root.perfect) return "running perfect"
+      return root.ticks + " ticks"
+    }
+  }
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+  readonly property bool shouldShow: hasData ? (showWhenStale || !stale) : showWhenStale
+  visible: shouldShow
+
+  WidgetButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    text: root.display === "reader"
+      ? (root.readerFraction < 0 ? "—" : Math.round(root.readerFraction * 100) + "%")
+      : ""
+    tooltipText: root.tooltipText()
+    hasVisualContent: true
+    horizontalMargin: 5
+    onPressed: function(pressedButton) {
+      if (pressedButton === Qt.LeftButton) root.launchCommand()
+    }
+
+    Row {
+      anchors.centerIn: parent
+      spacing: 4
+      visible: root.display !== "reader"
+
+      Item {
+        width: root.spriteSize
+        height: root.spriteSize
+
+        Image {
+          id: sprite
+          anchors.fill: parent
+          source: root.currentFrame
+          fillMode: Image.PreserveAspectFit
+          smooth: true
+          visible: false
+          layer.enabled: true
+          sourceSize.width: Math.ceil(32 * Screen.devicePixelRatio)
+          sourceSize.height: Math.ceil(32 * Screen.devicePixelRatio)
+        }
+
+        MultiEffect {
+          anchors.fill: parent
+          source: sprite
+          colorization: 1.0
+          colorizationColor: root.lightColor
+        }
+      }
+
+      Text {
+        visible: root.display === "cat+reader"
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.readerFraction < 0 ? "—" : Math.round(root.readerFraction * 100) + "%"
+        color: root.lightColor
+        font.pixelSize: Math.max(8, Math.round(root.spriteSize * 0.45))
+      }
+    }
+  }
+}

@@ -273,22 +273,13 @@ render nodes open** — it never touched the GPU. The line has been removed; it 
 effect at next login, because restarting the shell mid-session would have interrupted
 the user's work.
 
-### v-power — unaffected by 3D, and still refused
+### v-power — software counters, GPU-independent
 
-`vpower` needs CPU PMU counters, not a GPU:
-
-```
-PERF_COUNT_HW_CPU_CYCLES:    fd=-1 errno=2 (ENOENT)
-PERF_COUNT_HW_INSTRUCTIONS:  fd=-1 errno=2 (ENOENT)
-ref-cycles:                  opens OK
-cpu-clock:                   opens OK
-```
-
-The hypervisor exposes no vPMU. Separately, the kernel registers RAPL and the Skylake
-core PMU driver (`dmesg`: `RAPL PMU: API unit is 2^-32 Joules, 0 fixed counters`) but
-`perf_event_open(PERF_TYPE_POWER)` returns EINVAL and `/sys/class/powercap` is empty.
-**3D acceleration does not touch either path** — they are independent hypervisor
-settings.
+The hardware PMU is still absent on this VMware guest (`ENOENT` on instructions
+and cycles). That is no longer the gate. `vpower.py` measures
+`delta_throughput_index` and `delta_capacity_density` from cgroup v2 `cpu.stat` /
+`cpu.pressure` and `fabric.usable_capacity(tau_2)`. The PMU, when present, is
+reported alongside. 3D acceleration does not touch this path.
 
 ### Hyprland 0.56 → 0.57 — still unverified
 

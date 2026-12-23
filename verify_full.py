@@ -1624,12 +1624,16 @@ def render_measured(report: dict) -> str:
     vp = rows.get("vpower", {})
     if vp:
         pmu = vp.get("pmu") or {}
+        extra = ""
+        if vp.get("status") != "measured" and vp.get("reason"):
+            extra = " — " + _cell(vp.get("reason"))
         lines.append(
             f"| vpower | {status('vpower')} | "
             f"{_cell(vp.get('status'))}, source `{_cell(vp.get('source'))}`, "
             f"hardware={_cell(vp.get('hardware'))}, "
-            f"delta_ipc={_cell(vp.get('delta_ipc'))}"
-            f"{' — ' + _cell(vp.get('reason')) if vp.get('status') != 'measured' else ''} |"
+            f"delta_T={_cell(vp.get('delta_throughput_index'))}, "
+            f"delta_rho={_cell(vp.get('delta_capacity_density'))}"
+            f"{extra} |"
         )
 
     # ---- the composition layer -------------------------------------------
@@ -2233,10 +2237,11 @@ def check_power_baremetal(report: dict) -> bool:
     return True
 
 def check_vpower(report: dict) -> bool:
-    """The one autonomous test: does toggling the draw move the counters?
+    """Does toggling the draw move software cost and fabric capacity?
 
-    Prints delta_ipc, delta_bw, and the counter source. A machine without a
-    hardware PMU gets an explicit refusal naming the errno, not a zero.
+    Primary evidence is cgroup v2 (`cpu.stat`, `cpu.pressure`) plus
+    `fabric.usable_capacity(tau_2)`. A hardware PMU, when present, is
+    enrichment (`delta_ipc`, `delta_bw`). A missing PMU is not a refusal.
     """
     import vpower
 
@@ -2244,13 +2249,13 @@ def check_vpower(report: dict) -> bool:
     if not probe.get("available"):
         report["vpower"] = {
             "ok": True,
-            "status": "unavailable",
-            "reason": probe.get("reason", "monitor not built"),
+            "status": "refused",
+            "reason": probe.get("reason", "cgroup_v2_unavailable"),
+            "source": probe.get("source", ""),
+            "hardware": False,
         }
         return True
 
-    # The draw is a remote provider reservation, so the second window really
-    # does hold capacity from somewhere other than this process.
     import resource
 
     server = resource.RemoteCapacityServer(units=8.0)
@@ -2263,31 +2268,32 @@ def check_vpower(report: dict) -> bool:
             provider.advertise()
             provider.reserve(4.0, config.T2_NS)
 
-        result = vpower.measure(run_ms=150, draw=draw)
+        result = vpower.measure(draw=draw, provider=provider)
         provider.release()
     finally:
         server.close()
 
+    pmu = probe.get("pmu") or {}
     row = {
         "ok": True,
         "status": "measured" if result.measured else "refused",
         "hardware": result.hardware,
         "source": result.source,
+        "delta_throughput_index": result.delta_throughput_index,
+        "delta_capacity_density": result.delta_capacity_density,
         "delta_ipc": result.delta_ipc,
         "delta_bw": result.delta_bw,
         "reason": result.reason,
         "local": result.local.as_dict(),
         "draw": result.draw.as_dict(),
         "pmu": {
-            "instructions_open": probe.get("instructions_open"),
-            "cycles_open": probe.get("cycles_open"),
-            "cpu_clock_open": probe.get("cpu_clock_open"),
-            "instructions_errno": probe.get("instructions_errno"),
+            "instructions_open": pmu.get("instructions_open"),
+            "cycles_open": pmu.get("cycles_open"),
+            "cpu_clock_open": pmu.get("cpu_clock_open"),
+            "instructions_errno": pmu.get("instructions_errno"),
         },
     }
     report["vpower"] = row
-    # A refusal with a reason is a completed row. The row only fails when the
-    # monitor ran and could not produce either a number or a reason.
     return bool(result.measured or result.reason)
 
 def main() -> int:

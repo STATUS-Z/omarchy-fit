@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.17.0 — the lawful view
+
+The daemon already measured. This release shows it, and it stops inventing a
+hardware counter the machine does not have.
+
+v-power no longer refuses the whole gate because a VMware guest has no PMU.
+The evidence is cgroup v2 `cpu.stat` / `cpu.pressure` plus fabric `V_t(tau_2)`:
+`delta_throughput_index` and `delta_capacity_density`. The optional PMU is
+enrichment. The gate is Lawful Good: it observes; it does not spin a busy loop
+or burn a core confirming `ENOENT`. A window over `H_reader` is discarded with
+no retry — it will not eat the performance it is meant to empower.
+
+The visualization layer reads the same `/var/lib/omarchy-fit/bundle.json`
+channel. **omafit** is a btop-shaped Qt app (Esc/m menu, Options/Help/Quit,
+gauges, v-power box). The bar plugin is the runcat sprite tinted as a traffic
+light: full green is running perfect; full red is when running like shit.
+
+### Added
+
+- **`vpower.py` software path** — `cpu.stat`, `cpu.pressure`,
+  `fabric.usable_capacity(tau_2)`. `source = cgroup_v2_software`,
+  `hardware = False` on a VM. `cell = LG`.
+- **`verify_vpower.py`** — parser, delta arithmetic, refusal, no busy loop.
+- **`omafit/`** — Qt Quick TUI. Keyboard first, theme from `colors.toml`,
+  language from Omarchy. Prefs in `~/.config/omafit/omafit.json`.
+- **`plugins/local.omafit.omafit/`** — bar widget. Click opens
+  `omarchy-launch-or-focus-tui omafit`. Installs to
+  `~/.config/omarchy/plugins/`, never `/usr/share/omarchy/`.
+
+### Changed
+
+- v-power README row: measured on this VM, not refused for a missing PMU.
+- `apply.sh` installs the plugin into the user's Omarchy plugin dir and, when
+  cmake is present, omafit into `~/.local`.
+
 ## 0.16.0 — the lawful reader
 
 The boost side was already here. This adds its opposite: the trace reader now
