@@ -25,3 +25,12 @@ if command -v script >/dev/null 2>&1; then
 else
   echo "skip terminal guard check: no script(1) for a pty" >&2
 fi
+
+# Every preset must draw a different screen. Geometry, not text: the numbers
+# change every tick, so comparing text would fail for the wrong reason.
+if command -v python3 >/dev/null 2>&1; then
+  cargo build --quiet --release
+  python3 "$root/bin/check-presets"
+else
+  echo "skip preset check: no python3" >&2
+fi

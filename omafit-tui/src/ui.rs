@@ -52,6 +52,7 @@ pub fn draw(frame: &mut Frame, feed: &Feed, theme: &Theme, app: &AppState) {
     match app.preset {
         2 => draw_compact(frame, body, feed, theme),
         3 => draw_reader_focus(frame, body, feed, theme),
+        4 => draw_execution_plane(frame, body, feed, theme, app),
         _ => draw_default_grid(frame, body, feed, theme, app),
     }
 
@@ -187,6 +188,47 @@ fn draw_compact(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
 
 fn draw_reader_focus(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
     draw_reader(frame, area, feed, theme);
+}
+
+/// Preset 4: the execution plane as a stack — reader at the top, then the two
+/// paths that move work (siphon and boost), then the machine it lands on. The
+/// point is that the reader is wide instead of half-width, because its `selected`
+/// line and reason are the longest strings in the bundle.
+/// Preset 4: the execution plane as a stack — the reader beside the v-power
+/// probe, then the two paths that move work (siphon and boost), then the machine
+/// it lands on. The reader gets more than half the width because its `selected`
+/// line and reason are the longest strings in the bundle.
+fn draw_execution_plane(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage(36),
+            Constraint::Percentage(26),
+            Constraint::Percentage(38),
+        ])
+        .split(area);
+
+    let top = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(68), Constraint::Percentage(32)])
+        .split(rows[0]);
+    draw_reader(frame, top[0], feed, theme);
+    draw_vpower_box(frame, top[1], feed, theme, app);
+
+    let paths = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(rows[1]);
+    draw_siphon(frame, paths[0], feed, theme);
+    draw_boost(frame, paths[1], feed, theme);
+
+    let machine = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(34), Constraint::Percentage(33), Constraint::Percentage(33)])
+        .split(rows[2]);
+    draw_fabric(frame, machine[0], feed, theme);
+    draw_deadline(frame, machine[1], feed, theme);
+    draw_npc(frame, machine[2], feed, theme);
 }
 
 fn draw_reader(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {

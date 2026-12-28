@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Assert that every layout preset draws a different screen.
+
+A preset key that draws the same thing as another is a dead key, and no unit test
+can see it: the layout only exists once it has been painted. So drive the real
+binary through a pty, replay the escape sequences onto a virtual screen, and
+compare the box geometry. Geometry only — the numbers in the panels change every
+tick, so comparing text would fail for the wrong reason.
+"""
+import fcntl
+import hashlib
+import os
+import pty
+import re
+import select
+import struct
+import sys
+import termios
+import time
+
+COLS, ROWS = 110, 32
+
+
+def binary() -> str:
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(root, "target", "release", "omafit")
+
+
+def run(binary_path, keys):
+    env = dict(os.environ, TERM="xterm-256color")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe(binary_path, [binary_path], env)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+
+    out = b""
+    sent = False
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if not r:
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out += chunk
+        if not sent and len(out) > 1500:
+            time.sleep(0.5)
+            os.write(fd, keys.encode())
+            sent = True
+            time.sleep(0.8)
+            while True:
+                r2, _, _ = select.select([fd], [], [], 0.15)
+                if not r2:
+                    break
+                try:
+                    c = os.read(fd, 65536)
+                except OSError:
+                    c = b""
+                if not c:
+                    break
+                out += c
+            break
+    os.write(fd, b"q")
+    time.sleep(0.4)
+    try:
+        while True:
+            r, _, _ = select.select([fd], [], [], 0.2)
+            if not r:
+                break
+            c = os.read(fd, 65536)
+            if not c:
+                break
+            out += c
+    except OSError:
+        pass
+    os.close(fd)
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+    return out.decode("utf-8", "replace")
+
+
+def paint(stream):
+    grid = [[" "] * COLS for _ in range(ROWS)]
+    x = y = 0
+    i = 0
+    while i < len(stream):
+        ch = stream[i]
+        if ch == "\x1b" and i + 1 < len(stream) and stream[i + 1] == "[":
+            m = re.match(r"\x1b\[([0-9;?]*)([A-Za-z])", stream[i:])
+            if not m:
+                i += 1
+                continue
+            params, cmd = m.group(1), m.group(2)
+            i += m.end()
+            if cmd == "H":
+                parts = params.split(";") if params else ["1", "1"]
+                row = int(parts[0]) if parts[0] else 1
+                col = int(parts[1]) if len(parts) > 1 and parts[1] else 1
+                y, x = row - 1, col - 1
+            elif cmd == "J" and params in ("2", "3"):
+                grid = [[" "] * COLS for _ in range(ROWS)]
+            continue
+        if ch == "\r":
+            x = 0
+        elif ch == "\n":
+            y = min(y + 1, ROWS - 1)
+        else:
+            if 0 <= y < ROWS and 0 <= x < COLS and ch >= " ":
+                grid[y][x] = ch
+            x += 1
+            if x >= COLS:
+                x = 0
+                y = min(y + 1, ROWS - 1)
+        i += 1
+    return ["".join(row) for row in grid]
+
+
+def geometry(screen):
+    """Box drawing characters only: the layout, without the live numbers."""
+    return "\n".join(re.sub(r"[^\u2500-\u257f]", "", row) for row in screen)
+
+
+def main():
+    path = binary()
+    if not os.path.exists(path):
+        print(f"skip preset check: no binary at {path} (run bin/build)", file=sys.stderr)
+        return 0
+    if not os.path.exists("/proc/self/fd"):
+        print("skip preset check: needs a POSIX pty", file=sys.stderr)
+        return 0
+
+    seen = {}
+    for key in "1234":
+        screen = paint(run(path, key))
+        geom = geometry(screen)
+        digest = hashlib.sha256(geom.encode()).hexdigest()[:12]
+        titles = sorted(set(re.findall(r"[┌]([A-Za-z /-]+?)[─┐]", "\n".join(screen))))
+        seen[key] = digest
+        print(f"  preset {key}: {digest}  {len(titles)} panels")
+
+    distinct = len(set(seen.values()))
+    if distinct != 4:
+        print(f"FAIL presets: {distinct} distinct layouts, expected 4", file=sys.stderr)
+        return 1
+    print("PASS presets: 4 distinct layouts")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

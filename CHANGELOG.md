@@ -17,6 +17,10 @@ daemon channel are unchanged.
 - **Terminal guard** — `Drop` plus a panic hook restore raw mode, the alternate
   screen, and the cursor on every exit path. `bin/test` asserts this under a real
   pty: raw during a draw, restored after a panic.
+- **`bin/check-presets`** — drives all four layouts through a pty, replays the
+  escape sequences onto a virtual screen, and asserts the box geometry differs
+  for each. A preset key that draws the same thing as another is a dead key, and
+  no unit test can see it.
 - **`--theme-info`** — answers "my theme is ignored" from the shell, because a
   TUI cannot show you a bug in its own drawing.
 
