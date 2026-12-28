@@ -1,0 +1,27 @@
+#!/bin/bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+cargo test "$@"
+
+# The terminal guard is the one behaviour a unit test cannot see: it needs a real
+# pty. Run the panic probe under `script` and assert the tty came back sane.
+if command -v script >/dev/null 2>&1; then
+  cargo build --quiet --example panic_guard
+  probe=$(timeout 40 script -qec \
+    "stty cols 90 rows 24; $root/target/debug/examples/panic_guard" /dev/null 2>&1 | tr -d '\r')
+  raw=$(printf '%s\n' "$probe" | sed -n 's/.*PROBE_RAW=\[\(.*\)\].*/\1/p')
+  after=$(printf '%s\n' "$probe" | sed -n 's/.*PROBE_AFTER=\[\(.*\)\].*/\1/p')
+  case "$raw" in
+    *-icanon*) ;;
+    *) echo "FAIL terminal guard: raw mode never engaged (PROBE_RAW=[$raw])" >&2; exit 1 ;;
+  esac
+  case "$after" in
+    *icanon*echo*|*echo*icanon*) ;;
+    *) echo "FAIL terminal guard: tty not restored after panic (PROBE_AFTER=[$after])" >&2; exit 1 ;;
+  esac
+  echo "PASS terminal guard: raw during draw, restored after panic"
+else
+  echo "skip terminal guard check: no script(1) for a pty" >&2
+fi

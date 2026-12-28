@@ -194,21 +194,42 @@ if [ -d "$PLUGIN_SRC" ]; then
   echo "installed the omafit bar plugin at $PLUGIN_DST"
 fi
 
-if [ -d "$ROOT/omafit" ] && command -v cmake >/dev/null 2>&1; then
-  omafit_prefix="${OMAFIT_PREFIX:-$USER_HOME/.local}"
-  if [ ! -d "$ROOT/omafit/build" ]; then
-    cmake -S "$ROOT/omafit" -B "$ROOT/omafit/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
-  fi
-  cmake --build "$ROOT/omafit/build" -j"$(nproc 2>/dev/null || echo 2)" >/dev/null
-  cmake --install "$ROOT/omafit/build" --prefix "$omafit_prefix" >/dev/null
+omafit_prefix="${OMAFIT_PREFIX:-$USER_HOME/.local}"
+if [ -f "$ROOT/omafit-tui/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+  # Build as the user, not as root. `cargo build` under sudo leaves root-owned
+  # files in target/ and in the user's cargo registry, and the next plain
+  # `cargo build` then fails with EACCES on its own build lock.
   if [ "$(id -u)" -eq 0 ] && [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
-    chown -R "$USER_NAME:" "$omafit_prefix/bin/omafit" \
-      "$omafit_prefix/share/applications/omafit.desktop" \
-      "$omafit_prefix/share/icons/hicolor/scalable/apps/omafit.svg" 2>/dev/null || true
+    sudo -u "$USER_NAME" env HOME="$USER_HOME" \
+      cargo build --release --manifest-path "$ROOT/omafit-tui/Cargo.toml" >/dev/null
+  else
+    cargo build --release --manifest-path "$ROOT/omafit-tui/Cargo.toml" >/dev/null
   fi
-  echo "installed omafit to $omafit_prefix"
+  install -d "$omafit_prefix/bin"
+  install -m 0755 "$ROOT/omafit-tui/target/release/omafit" "$omafit_prefix/bin/omafit"
+
+  # A TUI needs a terminal to draw into. The old Qt entry said Terminal=false and
+  # `Exec=omafit %f`; launched from the app grid it would open a window that owns
+  # no pty. Terminal=true hands it a terminal, which is the whole point.
+  install -d "$omafit_prefix/share/applications"
+  cat > "$omafit_prefix/share/applications/omafit.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Omarchy Fit
+Comment=The execution plane: reader, siphon, boost, fabric
+Exec=omafit
+Icon=utilities-system-monitor
+Terminal=true
+Categories=System;Monitor;
+Keywords=omarchy;fit;monitor;btop;
+DESKTOP
+
+  if [ "$(id -u)" -eq 0 ] && [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+    chown -R "$USER_NAME:" "$omafit_prefix/bin/omafit" "$omafit_prefix/share/applications/omafit.desktop"
+  fi
+  echo "installed omafit TUI (ratatui) to $omafit_prefix/bin/omafit"
 else
-  echo "note: omafit not built (need cmake); the bar plugin still watches bundle.json"
+  echo "note: omafit not built (need cargo); the bar plugin still watches bundle.json"
 fi
 
 # Record the kernel the BPF objects were built against, so a later skew is

@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.18.0 — terminal omafit
+
+**omafit** is no longer a Qt window. It is a ratatui TUI: alternate screen, raw
+mode, background polling of `bundle.json`, btop-style panels. The bar plugin and
+daemon channel are unchanged.
+
+### Added
+
+- **`omafit-tui/`** — Rust + ratatui. `~/.config/omafit/omafit.conf`, optional
+  btop-style `.theme` files.
+- **Theme follows Omarchy.** omafit reads the `btop.theme` Omarchy already
+  generates for the active wallpaper, so a theme change needs no omafit work.
+  Panels use btop's box keys (`cpu_box`, `net_box`, `proc_box`, `mem_box`).
+  `omafit --theme-info` reports which file won and why.
+- **Terminal guard** — `Drop` plus a panic hook restore raw mode, the alternate
+  screen, and the cursor on every exit path. `bin/test` asserts this under a real
+  pty: raw during a draw, restored after a panic.
+- **`--theme-info`** — answers "my theme is ignored" from the shell, because a
+  TUI cannot show you a bug in its own drawing.
+
+### Fixed
+
+- **Colour was silently dropped.** crossterm treats `NO_COLOR` as a reason to
+  emit an empty colour, while ratatui still writes the escape wrapper, so the
+  terminal received `ESC [ ; m` and the entire UI rendered monochrome. omafit now
+  formats cell colours itself instead of letting crossterm decide.
+- **`theme[key] = "..."` with a space before `=`** was dropped by the theme
+  parser, which made half a hand-written theme look ignored.
+
+### Changed
+
+- `apply.sh` installs `omafit-tui` (Rust + ratatui) into `~/.local/bin`, builds
+  as the invoking user so `target/` is never left root-owned, and writes a
+  `Terminal=true` launcher entry.
+- The Qt tree `omafit/` is removed.
+
 ## 0.17.0 — the lawful view
 
 The daemon already measured. This release shows it, and it stops inventing a

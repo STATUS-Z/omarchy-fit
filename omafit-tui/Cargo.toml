@@ -1,0 +1,18 @@
+[package]
+name = "omafit"
+version = "0.18.0"
+edition = "2021"
+description = "Terminal-native view of /var/lib/omarchy-fit/bundle.json"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+crossterm = "0.28"
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+strip = true

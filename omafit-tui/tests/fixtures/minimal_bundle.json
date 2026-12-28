@@ -1,0 +1,20 @@
+{
+  "ticks": 1,
+  "updated": "2026-12-23T00:00:00",
+  "foreground": "foot",
+  "reader": {
+    "budget_ns": 100000000,
+    "fraction": 0.5,
+    "status": "fired",
+    "reason": "test",
+    "cell": "LG",
+    "processed": 10,
+    "selected": "buf=64kb"
+  },
+  "siphon": { "status": "not_run", "ok": false, "reason": "none", "sent_units": 0, "cell": "LG" },
+  "boost": { "status": "fired", "reason": "", "autocatalytic": false, "rate": { "total": 1.0, "fabric": 1.0, "local": 0.0, "reason": "" } },
+  "deadline": { "tasks": 0, "misses": 0, "worst_latency_ns": 0 },
+  "fabric": { "usable": 5.5, "peers": 3, "reachable": true, "backend": "local" },
+  "npc": { "generation": 0, "resident": 0, "retired": 0, "pinned": true },
+  "classes": {}
+}

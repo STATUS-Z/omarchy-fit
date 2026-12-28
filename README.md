@@ -44,9 +44,14 @@ The monitor channel is `/var/lib/omarchy-fit/bundle.json`. Two views share it.
 Neither re-implements F-053 / F-052 / F-049 / F-050 / F-046; they display what
 the daemon already measured.
 
-**omafit** (`omafit/`) is a btop-shaped Qt app: boxes for reader, siphon, boost,
-deadline, fabric, NPC, v-power; gauges for the reader budget; Esc/m menu with
-Options, Help, and Quit. It follows the Omarchy theme and language live.
+**omafit** (`omafit-tui/`) is a **terminal-native** btop-shaped monitor (Rust +
+ratatui): raw terminal, alternate screen, background collector on
+`bundle.json`, boxes for reader, siphon, boost, deadline, fabric, NPC,
+v-power; `q` / `m` / `h` / `v` keys; config in `~/.config/omafit/omafit.conf`.
+
+It takes its colours from the `btop.theme` Omarchy already generates for the
+active wallpaper, so it follows a theme change with no omafit work.
+`omafit --theme-info` prints which theme file was used.
 
 **The bar plugin** (`plugins/local.omafit.omafit/`) is the runcat sprite, tinted
 as a traffic light from the same bundle:
@@ -61,13 +66,12 @@ Hover shows ticks, budget, cell, siphon peers. Left click runs
 `omarchy-launch-or-focus-tui omafit`. The plugin installs under
 `~/.config/omarchy/plugins/`. Nothing in `/usr/share/omarchy/` is modified.
 
-`apply.sh` copies the plugin and, when cmake is present, builds omafit into
-`~/.local`. Or by hand:
+`apply.sh` copies the plugin and, when `cargo` is present, builds the TUI into
+`~/.local/bin/omafit`. Or by hand:
 
 ```sh
-cmake -S omafit -B omafit/build -DCMAKE_BUILD_TYPE=Release
-cmake --build omafit/build -j"$(nproc)"
-cmake --install omafit/build --prefix ~/.local
+cargo build --release --manifest-path omafit-tui/Cargo.toml
+install -m 0755 omafit-tui/target/release/omafit ~/.local/bin/
 cp -a plugins/local.omafit.omafit ~/.config/omarchy/plugins/
 ```
 
