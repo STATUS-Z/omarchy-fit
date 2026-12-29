@@ -28,6 +28,7 @@ import sys
 import tempfile
 
 import config
+import proofs
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -1085,6 +1086,146 @@ def check_boost_sustain(report: dict) -> bool:
     return ok
 
 
+def check_life(report: dict) -> bool:
+    """`life`: dead(B) or alive(S), measured from the bundle.
+
+    On a machine with no fabric and no workloads this row reports `dead`, and that
+    is a result rather than a failure: it says the boundary is absent and nothing is
+    running, which is true. The row refuses when there is no bundle at all, because
+    an unreadable bundle means the question was not asked.
+    """
+    import life
+
+    bundle = life.load_bundle()
+    measured = life.measure(bundle)
+    ok = measured.ok
+
+    report["life"] = {
+        "ok": ok,
+        "value": measured.as_dict()["state"] if measured.ok else None,
+        "formula": "",
+        "evidence": 3 if measured.ok else 0,
+        "proof": "",
+        "reason": measured.reason,
+        **measured.as_dict(),
+    }
+    return ok
+
+
+def check_alignment_tensor(report: dict) -> bool:
+    """`alignment_tensor`: composition agrees with the cell algebra, and is monotone.
+
+    The gate is the tensor itself: `Cell(x . y) = T_align(Cell(x), Cell(y))` over all
+    eighty-one pairs, plus the refusal of the planted LG . CE -> LG case. A tensor
+    that composed Lawful Good with Chaotic Evil into Lawful Good would be claiming a
+    hostile write improved the result, and that specific mistake is checked rather
+    than assumed absent.
+    """
+    import alignment_tensor
+
+    gate = alignment_tensor.gate()
+
+    report["alignment_tensor"] = {
+        "ok": gate.ok,
+        "value": gate.checked if gate.ok else None,
+        "formula": "",
+        "evidence": 4 if gate.ok else 0,
+        "proof": "Darkfini.compose_assoc" if gate.ok else "",
+        "reason": gate.reason,
+        **gate.as_dict(),
+    }
+    return gate.ok
+
+
+def check_conservation(report: dict) -> bool:
+    """`conservation`: work_out <= capacity_in, and source(S) = 0.
+
+    Refuses rather than passes when either term is unmeasured: an unmeasured
+    inequality is not a satisfied one, and this row exists to make that visible.
+    """
+    import conservation
+
+    measured = conservation.measure()
+
+    report["conservation"] = {
+        "ok": measured.ok,
+        "value": (round(measured.slack, 4) if measured.measured else None),
+        "formula": "",
+        "evidence": 3 if measured.measured else 0,
+        "proof": "",
+        "reason": measured.reason,
+        **measured.as_dict(),
+    }
+    return measured.ok
+
+
+def check_adoption(report: dict) -> bool:
+    """`adoption`: every formula a gate row cites is bound by a module or excused.
+
+    This is `adopt_one(S, c)` in executable form. A formula cited by a row and bound
+    by nothing is a row measuring nothing; a binding whose function has been renamed
+    is drift, which a map alone would never catch because the map would have been
+    renamed with it.
+    """
+    import formula_bindings
+    import proofs
+
+    cited: set[str] = set()
+    for payload in (report.get("rows") or {}).values():
+        if isinstance(payload, dict):
+            formula = payload.get("formula")
+            if formula:
+                cited.add(str(formula))
+    # The reader rows always cite these, whether or not they ran in this pass.
+    cited.update({"F-046", "F-049", "F-050", "F-052", "F-053"})
+
+    checked = formula_bindings.check(cited)
+
+    report["adoption"] = {
+        "ok": checked["ok"],
+        "value": len(checked["adopted"]),
+        "formula": "",
+        "evidence": 3 if checked["ok"] else 0,
+        "proof": "",
+        "reason": "" if checked["ok"] else (
+            f"drift: {checked['drift']}" if checked["drift"]
+            else f"unaccounted: {checked['unaccounted']}"),
+        **checked,
+        "registry": proofs.probe(),
+    }
+    return checked["ok"]
+
+
+def check_proofs(report: dict) -> bool:
+    """`proofs`: the registry loads and the unproved formulas are named.
+
+    This row is a pass when the registry is coherent, not when everything is proved.
+    Its value is the count of proved formulas, which is one, and the reason names the
+    gap. A registry that claimed more would fail the row that compares it against
+    `darkfini-math`.
+    """
+    import proofs
+
+    probe = proofs.probe()
+    proved = probe["proved"]
+    # `proved` holds formula IDs whose proof is not bottom. The identity is the only
+    # formula proved in this repository, and the check is that the registry still
+    # names it — a proof that quietly disappeared from the map would otherwise let
+    # every row that depends on associativity keep claiming evidence 4.
+    coherent = "F-identity" in proved
+
+    report["proofs"] = {
+        "ok": coherent,
+        "value": len(proved),
+        "formula": "",
+        "evidence": 4 if coherent else 0,
+        "proof": proofs.IDENTITY_PROOF if coherent else "",
+        "reason": "" if coherent else "the identity proof is missing from the registry",
+        **probe,
+    }
+    return coherent
+
+
 def check_reader_selection(report: dict) -> bool:
     """`reader_selection`: some candidate maximises F-052 inside all constraints.
 
@@ -1117,6 +1258,9 @@ def check_reader_selection(report: dict) -> bool:
 
     report["reader_selection"] = {
         "ok": ok,
+        "formula": "F-053",
+        "proof": proofs.proof_of("F-053"),
+        "evidence": proofs.evidence_of(sel.candidate if sel.ok else None, "F-053"),
         "selected": sel.candidate.describe() if sel.candidate else None,
         "fitness": round(sel.fitness, 6),
         "f_min": f_min,
@@ -1148,6 +1292,9 @@ def check_reader_cutoff(report: dict) -> bool:
 
     report["reader_cutoff"] = {
         "ok": ok,
+        "formula": "F-049",
+        "proof": proofs.proof_of("F-049"),
+        "evidence": proofs.evidence_of(loss_past, "F-049"),
         "cutoff_ns": tau,
         "loss_past_cutoff": repr(loss_past),
         "retry_past_cutoff": retry_past,
@@ -1177,6 +1324,9 @@ def check_reader_throughput(report: dict) -> bool:
 
     report["reader_throughput"] = {
         "ok": ok,
+        "formula": "F-046",
+        "proof": proofs.proof_of("F-046"),
+        "evidence": proofs.evidence_of(bound, "F-046"),
         "n_max": bound,
         "expected": expected,
         "lambda_0": config.READER_LAMBDA_0,
@@ -2355,6 +2505,12 @@ def main() -> int:
         ("reader_throughput", lambda: check_reader_throughput(report)),
         ("reader_alignment", lambda: check_reader_alignment(report)),
         ("siphon_alignment", lambda: check_siphon_alignment(report)),
+        # The derived Darkfini operators, as executable rows rather than prose.
+        ("life", lambda: check_life(report)),
+        ("alignment_tensor", lambda: check_alignment_tensor(report)),
+        ("conservation", lambda: check_conservation(report)),
+        ("adoption", lambda: check_adoption(report)),
+        ("proofs", lambda: check_proofs(report)),
         ("gates", lambda: check_gates(report, args.run)),
     ]
 
@@ -2388,8 +2544,16 @@ def main() -> int:
         collected[name] = report.pop(name)
     report["rows"] = collected
 
+    # Every row must be explainable: a value, or a reason it has none. A row that is
+    # neither is a harness defect that would read as a silent pass, so it is rejected
+    # here and named in the document rather than dropped.
+    validated = proofs.report_rows(report["rows"])
+    report["rows"] = validated["rows"]
+    if validated["rejected"]:
+        report["rejected_rows"] = validated["rejected"]
+
     # A skipped check is neither a pass nor a failure.
-    report["ok"] = all(v for v in results.values() if v is not None)
+    report["ok"] = all(v for v in results.values() if v is not None) and validated["ok"]
 
     if args.check_readme:
         ok_stale, stale_msg = check_readme(report)

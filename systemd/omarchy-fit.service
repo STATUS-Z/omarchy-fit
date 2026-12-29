@@ -38,6 +38,14 @@ RestartSec=5
 User=root
 # /sys/fs/cgroup must stay writable; everything else is read-only to the unit.
 ProtectSystem=strict
+# RuntimeDirectory creates /run/omarchy-fit before the mount namespace is built and
+# removes it on stop. Without it, `ReadWritePaths=/run/omarchy-fit` names a path that
+# does not exist on a fresh boot -- /run is tmpfs, so apply.sh creating it once does
+# not survive a reboot -- and systemd fails the whole unit with 226/NAMESPACE rather
+# than starting it. That is a silent crash loop: the unit reports activating
+# (auto-restart) forever and the bundle goes stale while everything looks healthy.
+RuntimeDirectory=omarchy-fit
+RuntimeDirectoryMode=0755
 ReadWritePaths=/sys/fs/cgroup /var/lib/omarchy-fit /run/omarchy-fit
 ProtectHome=read-only
 PrivateTmp=false

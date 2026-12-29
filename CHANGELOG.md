@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.19.0 — the proof-bearing gate
+
+The reader's budget was nanosecond-native only when `schedstat` was readable, and
+the gate rows reported measurements without saying which formula they implemented
+or whether it was proved. Both are fixed.
+
+### Removed
+
+- **The tick fallback.** `reader_budget.py` no longer reads
+  `/proc/self/task/<tid>/stat` fields 14 and 15, and `_TICKS_PER_S` /
+  `_read_proc_stat()` are gone. Those fields are in `USER_HZ` ticks, so at 100 Hz
+  every reading was rounded to 10 ms — 10% of a 100 ms budget. The source order is
+  now `schedstat` ns, then `CLOCK_THREAD_CPUTIME_ID` ns for the calling thread, then
+  a refusal with a reason. `ThreadSample.source` is only `schedstat` or
+  `thread_clock`.
+- **The tick numerator in `self_overhead.py`.** The daemon's CPU is now a nanosecond
+  sum over `/proc/self/task/*/schedstat`. The `/proc/stat` denominator stays
+  tick-sourced, because it is a denominator: a tick there scales both sides of a
+  long interval rather than quantizing the measured quantity.
+- **`ticks` as a displayed budget unit.** The plugin hover and the omafit header
+  show `cpu_ns` against `budget_ns`, or `unmeasured` with the reason.
+
+### Added
+
+- **`proofs.py`** — the single source of the `proof` field. F-046, F-049, F-050,
+  F-052, F-053, F-094, F-095, F-097 and F-100 are `proof missing` in
+  `darkfini-math`, so their rows are evidence 3 and say so. F-identity is proved by
+  `spec/identity.lean` and reaches evidence 4.
+- **Gate rows carry `(id, formula, value, evidence, proof, reason)`.** The emitter
+  rejects a row with neither a value nor a reason, because a silent row reads as a
+  pass.
+- **`life.py`** — `dead(B)` / `alive(S)` from a measured boundary and activity.
+  `dead` on an idle machine is a result, not a failure.
+- **`alignment_tensor.py`** — `Cell(x . y) = T_align(Cell(x), Cell(y))` over 81
+  pairs, monotone, with a planted `LG . CE -> LG` refused.
+- **`conservation.py`** — `work_out <= capacity_in` and `source(S) = 0`, refused
+  when either term is unmeasured.
+- **`witness.py`** — `Discovery = mu X. X | Enum | LeanProve | Witness`. Promotion
+  requires replay; the proof decides the evidence level. `lean_prove` returns a
+  proof obligation or `not_run`, never a fabricated theorem name.
+- **`formula_bindings.py`** — `ADOPTIONS`, checked in both directions so a cited
+  formula bound by nothing fails, and a renamed function fails as drift.
+- **`bottom.py`** — one `⊥` sentinel. Six modules each declared their own, so
+  `x is BOTTOM` was False across module boundaries and every proof check read an
+  unproved formula as proved.
+
+### Fixed
+
+- **The daemon crash-looped for 17 hours after a reboot.**
+  `ReadWritePaths=/run/omarchy-fit` named a tmpfs path that nothing created on boot,
+  so systemd failed the unit with `226/NAMESPACE` and reported
+  `activating (auto-restart)` forever. The bundle went stale while the service
+  looked healthy. The unit now declares `RuntimeDirectory=omarchy-fit`, and
+  `apply.sh` creates the path on every install.
+
 ## 0.18.0 — terminal omafit
 
 **omafit** is no longer a Qt window. It is a ratatui TUI: alternate screen, raw

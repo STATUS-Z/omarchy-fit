@@ -6,15 +6,26 @@ has changed. The model bounds that:
     self_overhead_t = cpu_usage_daemon(t) / cpu_usage_total(t)
     Gate_self       = 1  <=>  self_overhead_t <= epsilon_self
 
-Both terms are measured, not estimated. The daemon's own CPU time comes from its
-`RUSAGE_SELF`, and the machine's total comes from `/proc/stat` — the same numbers
-`top` shows, so a reader can check the ratio by hand.
+Both terms are measured, not estimated. The daemon's own CPU time is a nanosecond
+sum over its threads' `schedstat`:
+
+    daemon_ns = sum over tid in /proc/self/task of schedstat.runtime_ns(tid)
+
+The machine's total comes from `/proc/stat` — the same numbers `top` shows, so a
+reader can check the ratio by hand.
+
+The numerator is nanosecond-native on purpose. It used to be `/proc/self/stat`
+fields 14 and 15, which are `utime` and `stime` in `USER_HZ` ticks; at the usual
+100 Hz that rounds every reading to 10 ms. The denominator is still tick-sourced,
+and that asymmetry is fine because it is a denominator: a tick there scales both
+sides of a long interval rather than quantizing the quantity the bound is compared
+against.
 
 There is one subtlety that makes a naive ratio wrong. `/proc/stat` reports jiffies
-since boot, and the daemon's `RUSAGE_SELF` reports time since *its* start. Dividing
-the two gives a lifetime average that hides a daemon that has recently become
-expensive. The ratio here is computed over an interval: two samples, differenced.
-That is the number that would catch a regression.
+since boot, and the daemon's `schedstat` sum reports time since *its* start.
+Dividing the two gives a lifetime average that hides a daemon that has recently
+become expensive. The ratio here is computed over an interval: two samples,
+differenced. That is the number that would catch a regression.
 
 A machine with more than one CPU needs the denominator scaled by the CPU count, or
 the daemon looks half as expensive as it is on a two-core box. `/proc/stat`'s
@@ -36,7 +47,7 @@ class Sample:
     """One pair of readings, taken at the same moment."""
 
     wall: float
-    daemon_s: float
+    daemon_ns: int
     total_s: float
 
 
@@ -51,6 +62,7 @@ class Overhead:
     interval_s: float = 0.0
     cpus: int = 0
     reason: str = ""
+    source: str = ""
 
     def gate(self) -> bool:
         """`Gate_self`: inside the bound.
@@ -71,40 +83,49 @@ class Overhead:
             "cpus": self.cpus,
             "bound": config.SELF_OVERHEAD_MAX,
             "gate": self.gate(),
+            "source": self.source,
             "reason": self.reason,
         }
 
 
-def _daemon_seconds() -> float:
-    """This process's CPU time in seconds.
+def _daemon_ns() -> int | None:
+    """This process's CPU time in nanoseconds, summed over its threads.
 
-    Read from `/proc/self/stat` rather than the stdlib `resource` module, because
-    this repository ships a module named `resource.py` and the script directory is
-    first on `sys.path` — so `import resource` here resolves to the repository's
-    own provider module and `getrusage` does not exist on it. Reading the
-    procfs entry avoids the shadowing entirely and needs no import.
+    `daemon_ns = sum over tid in /proc/self/task of schedstat.runtime_ns(tid)`
 
-    Fields 14 and 15 of `/proc/self/stat` are `utime` and `stime` in clock ticks.
-    The comm field can contain spaces and parentheses, so the line is split after
-    its closing parenthesis rather than on whitespace from the start.
+    Summing per-thread `schedstat` field 0 rather than reading `/proc/self/stat`
+    fields 14 and 15 is what keeps the numerator nanosecond-native. Those two
+    fields are `utime` and `stime` in `USER_HZ` ticks, so on the usual 100 Hz
+    kernel every reading is rounded to 10 ms. A ratio whose numerator moves in
+    10 ms steps and whose denominator moves in the same steps reports a resolution
+    it does not have.
+
+    Returns None, not zero, when the task directory or every `schedstat` is
+    unreadable. Zero would read as "the daemon used no CPU", which is a claim; None
+    is the absence of one, and `measure` turns it into a refusal with a reason.
     """
     try:
-        with open("/proc/self/stat", encoding="utf-8") as handle:
-            raw = handle.read()
+        tids = os.listdir("/proc/self/task")
     except OSError:
-        return 0.0
+        return None
 
-    try:
-        tail = raw[raw.rindex(")") + 2:].split()
-        utime, stime = int(tail[11]), int(tail[12])
-    except (ValueError, IndexError):
-        return 0.0
+    total = 0
+    readable = 0
+    for tid in tids:
+        try:
+            with open(f"/proc/self/task/{tid}/schedstat", "rb") as handle:
+                parts = handle.read().split()
+            if not parts:
+                continue
+            total += int(parts[0])
+            readable += 1
+        except (OSError, ValueError):
+            # A thread can exit between the listdir and the read. That is a
+            # missing sample, not a failure: the remaining threads still sum to a
+            # real number, and `readable` records how many contributed.
+            continue
 
-    try:
-        hz = os.sysconf("SC_CLK_TCK")
-    except (ValueError, OSError):
-        hz = 100
-    return (utime + stime) / float(hz)
+    return total if readable else None
 
 
 def _total_seconds() -> tuple[float, str]:
@@ -148,16 +169,26 @@ def _sample() -> Sample | None:
     total, problem = _total_seconds()
     if problem:
         return None
-    return Sample(wall=time.monotonic(), daemon_s=_daemon_seconds(), total_s=total)
+    daemon_ns = _daemon_ns()
+    if daemon_ns is None:
+        return None
+    return Sample(wall=time.monotonic(), daemon_ns=daemon_ns, total_s=total)
 
 
 def measure(interval_s: float = 0.0) -> Overhead:
     """Measure the daemon's share of machine CPU.
 
+    The numerator is a nanosecond sum over the daemon's threads; the denominator
+    is `/proc/stat`, which is tick-sourced. That asymmetry is deliberate and
+    bounded: `/proc/stat` is a ratio *denominator*, so a tick of quantization there
+    scales both sides of a long interval and does not become a budget unit. The
+    numerator is what the bound is compared against, so it must not be quantized.
+
     With `interval_s` at zero the counters are read once and used as differences
-    from process start: `RUSAGE_SELF` begins at zero, and `/proc/stat` since boot
-    is the machine's whole life, so the ratio is the lifetime average. That is
-    cheap enough for every tick and is what the bundle records.
+    from process start: the daemon's `schedstat` sum begins at zero, and
+    `/proc/stat` since boot is the machine's whole life, so the ratio is the
+    lifetime average. That is cheap enough for every tick and is what the bundle
+    records.
 
     A positive interval takes two samples and differences them, which gives the
     current ratio and is what a gate run should use. The wait is inside a
@@ -168,8 +199,12 @@ def measure(interval_s: float = 0.0) -> Overhead:
     first = _sample()
     if first is None:
         _total, problem = _total_seconds()
+        daemon_ns = _daemon_ns()
+        if not problem and daemon_ns is None:
+            problem = ("no readable /proc/self/task/*/schedstat; the numerator "
+                       "would be a guess")
         return Overhead(
-            ok=False, reason=problem or "could not sample /proc/stat", cpus=cpus
+            ok=False, reason=problem or "could not sample the daemon", cpus=cpus
         )
 
     if interval_s > 0:
@@ -178,16 +213,20 @@ def measure(interval_s: float = 0.0) -> Overhead:
         if second is None:
             return Overhead(
                 ok=False,
-                reason="could not take the second /proc/stat sample",
+                reason="could not take the second sample",
                 cpus=cpus,
             )
-        daemon_s = second.daemon_s - first.daemon_s
+        daemon_ns = second.daemon_ns - first.daemon_ns
         total_s = second.total_s - first.total_s
         interval = second.wall - first.wall
     else:
-        daemon_s = first.daemon_s
+        daemon_ns = first.daemon_ns
         total_s = first.total_s
         interval = first.wall
+
+    # The division happens once, here, so the stored value is seconds and every
+    # consumer reads the same unit.
+    daemon_s = daemon_ns / 1e9
 
     if total_s <= 0:
         return Overhead(
@@ -206,16 +245,23 @@ def measure(interval_s: float = 0.0) -> Overhead:
         total_s=total_s,
         interval_s=interval,
         cpus=cpus,
+        source="schedstat_sum",
     )
 
 
 def probe() -> dict:
     """Whether the ratio can be measured here, without measuring it."""
     total, problem = _total_seconds()
+    daemon_ns = _daemon_ns()
+    if not problem and daemon_ns is None:
+        problem = ("no readable /proc/self/task/*/schedstat; the numerator "
+                   "would be a guess")
     return {
         "available": not problem,
         "reason": problem,
         "cpus": os.cpu_count() or 1,
         "bound": config.SELF_OVERHEAD_MAX,
         "total_s": round(total, 3) if not problem else None,
+        "daemon_ns": daemon_ns,
+        "numerator": "schedstat_sum",
     }

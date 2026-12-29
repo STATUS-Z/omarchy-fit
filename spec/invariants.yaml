@@ -504,3 +504,88 @@ invariants:
     gate: siphon_alignment
     status: active
     symbol: siphon.Siphon.__init__
+
+  - id: I53-no-tick-budget-source
+    statement: >
+      C_cpu(a) is nanosecond-native or refused. schedstat is first,
+      CLOCK_THREAD_CPUTIME_ID is second and only for the calling thread, and
+      anything else is bottom with a reason. There is no tick fallback: a budget
+      in nanoseconds cannot be checked against a counter whose resolution is a
+      tick. The daemon's own overhead numerator is a schedstat sum over its
+      threads for the same reason; its /proc/stat denominator may stay
+      tick-sourced because it is a denominator, not a budget unit.
+    gate: self_overhead
+    status: active
+    symbol: reader_budget.sample
+
+  - id: I54-rows-carry-formula-and-proof
+    statement: >
+      Every gate row is (id, formula, value, evidence, proof, reason). Evidence is
+      4 when the value is measured and the formula is proved, 3 when measured and
+      unproved, and 0 when unmeasured. A row with neither a value nor a reason is
+      rejected by the emitter rather than read as a pass.
+    gate: proofs
+    status: active
+    symbol: proofs.row
+
+  - id: I55-proof-registry-is-single-source
+    statement: >
+      proofs.PROOFS is the only source of the proof field. An unregistered formula
+      is bottom with reason "proof not registered". F-046, F-049, F-050, F-052,
+      F-053, F-094, F-095, F-097 and F-100 are proof missing in darkfini-math, so
+      the rows binding them are evidence 3 and the release says so. The proof
+      sentinel is defined once, in bottom.py, because two modules each declaring
+      their own BOTTOM made identity comparison silently false.
+    gate: proofs
+    status: active
+    symbol: proofs.PROOFS
+
+  - id: I56-life-is-measured-or-refused
+    statement: >
+      dead(B) iff boundary(S) = 0 and activity(B) = 0. Both terms are measured
+      from the bundle. dead on an idle machine is a result, not a failure. An
+      unreadable bundle is a refusal, because an absent measurement is not a
+      measurement of absence.
+    gate: life
+    status: active
+    symbol: life.measure
+
+  - id: I57-tensor-is-monotone
+    statement: >
+      Cell(x . y) = T_align(Cell(x), Cell(y)) for all pairs, and no composition is
+      stronger than its inputs. The algebra is closed (CE . CE = CE); a tensor
+      that removed CE would be laundering alignment rather than conserving it. A
+      planted LG . CE that composes to LG is refused.
+    gate: alignment_tensor
+    status: active
+    symbol: alignment_tensor.gate
+
+  - id: I58-conservation-needs-both-terms
+    statement: >
+      work_out <= capacity_in and source(S) = 0. capacity_in is read from the
+      fabric curve, never computed locally, and the inequality is not claimed when
+      either term is unmeasured. source(S) = 0 is asserted by a source scan for
+      local generators as well as by the capacity origin.
+    gate: conservation
+    status: active
+    symbol: conservation.measure
+
+  - id: I59-promotion-needs-a-witness
+    statement: >
+      promote(c) iff R(pi_c) = 1 and witness(c) != bottom. Replay is required; a
+      proof is not, because a relation can be real and unproved. lean_prove returns
+      a proof obligation or not_run with a reason and never a fabricated theorem
+      name. A promoted row without a proof is evidence 3 with the gap named.
+    gate: discovery
+    status: active
+    symbol: witness.gate_row
+
+  - id: I60-adoption-is-executable
+    statement: >
+      Every formula a gate row cites has an entry in ADOPTIONS binding it to a
+      module function, or an explicit entry in UNBOUND with a reason. Documentation
+      is not adoption. The map is kept in a separate module from the functions it
+      names so a rename cannot update both and pass while the cited IDs drift.
+    gate: adoption
+    status: active
+    symbol: formula_bindings.check

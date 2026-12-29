@@ -26,6 +26,10 @@ for f in "$ROOT"/verify*.py; do
 done
 
 install -d "$LIB" "$STATE" /etc/omarchy-fit
+# /run is tmpfs, so this must be created on every install rather than once. The unit
+# also declares RuntimeDirectory= for the boot case; this covers the case where the
+# unit is started before systemd has rebuilt its runtime directory.
+install -d /run/omarchy-fit
 for m in $MODULES; do
   install -m 0644 "$ROOT/$m" "$LIB/$m"
 done

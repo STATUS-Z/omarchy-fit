@@ -201,7 +201,7 @@ BarWidget {
       return qsTr("omarchy-fit: %1").arg(statusReason)
 
     var lines = []
-    lines.push(qsTr("ticks %1 · %2").arg(ticks).arg(ageText()))
+    lines.push(qsTr("ns %1 · %2").arg(nsText()).arg(ageText()))
     if (shit)
       lines.push(qsTr("when running like shit"))
     else if (perfect)
@@ -234,6 +234,23 @@ BarWidget {
     return lines.join("\n")
   }
 
+  // The reader's own CPU time, in nanoseconds, or the reason it was not measured.
+  // This used to print `ticks`, which was the daemon's tick counter rather than a
+  // budget unit; the bundle carries `cpu_ns` and `budget_ns`, so show those.
+  function nsText() {
+    if (!hasData) return qsTr("unmeasured")
+    var reader = bundle.reader
+    if (!reader || typeof reader !== "object")
+      return qsTr("unmeasured · reader not reported")
+    var cpu = Number(reader.cpu_ns)
+    var budget = Number(reader.budget_ns)
+    if (!isFinite(cpu) || !isFinite(budget) || budget <= 0)
+      return qsTr("unmeasured · no cpu_ns in bundle")
+    return qsTr("%1 ms of %2 ms")
+      .arg((cpu / 1e6).toFixed(1))
+      .arg((budget / 1e6).toFixed(0))
+  }
+
   function ageText() {
     if (ageSeconds < 0) return qsTr("no timestamp")
     var s = Math.round(ageSeconds)
@@ -257,7 +274,7 @@ BarWidget {
       if (!root.hasData) return "no data · " + root.statusReason
       if (root.shit) return "when running like shit"
       if (root.perfect) return "running perfect"
-      return root.ticks + " ticks"
+      return root.nsText()
     }
   }
 

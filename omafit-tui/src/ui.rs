@@ -80,6 +80,28 @@ fn header_line(feed: &Feed, theme: &Theme) -> Line<'static> {
     } else {
         Span::styled(" STALE ", Style::default().fg(theme.color("temp_end")))
     };
+
+    // The reader's CPU time in nanoseconds is the quantity the budget is expressed
+    // in, so it leads the header. `ticks` is the daemon's own tick counter, shown
+    // last as metadata: it is not a budget unit, and printing it as one was the
+    // reason a nanosecond budget looked like it was measured in ticks.
+    let cpu = feed
+        .bundle
+        .as_ref()
+        .and_then(|b| b.reader.as_ref())
+        .map(|r| {
+            if r.budget_ns > 0 {
+                format!(
+                    "  cpu {:.1}ms of {:.0}ms",
+                    r.cpu_ns as f64 / 1e6,
+                    r.budget_ns as f64 / 1e6
+                )
+            } else {
+                "  cpu unmeasured".to_string()
+            }
+        })
+        .unwrap_or_else(|| "  cpu unmeasured".to_string());
+
     let overhead = feed
         .bundle
         .as_ref()
@@ -98,7 +120,11 @@ fn header_line(feed: &Feed, theme: &Theme) -> Line<'static> {
     let mut spans = vec![
         Span::styled(" omafit ", Style::default().fg(theme.color("title")).add_modifier(Modifier::BOLD)),
         live,
-        Span::raw(format!(" ticks {ticks}  updated {updated} ({age})  fg {fg_name}")),
+        Span::raw(cpu),
+        Span::styled(
+            format!("  updated {updated} ({age})  fg {fg_name}  ticks {ticks}"),
+            Style::default().fg(theme.color("inactive_fg")),
+        ),
     ];
     if let Some(o) = overhead {
         spans.push(o);

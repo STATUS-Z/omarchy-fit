@@ -62,9 +62,66 @@ as a traffic light from the same bundle:
 | Yellow | tight budget, quiet daemon, or no bundle yet |
 | Full red | **when running like shit** — over budget or unlawful cell |
 
-Hover shows ticks, budget, cell, siphon peers. Left click runs
+Hover shows ns, budget, cell, siphon peers. Left click runs
 `omarchy-launch-or-focus-tui omafit`. The plugin installs under
 `~/.config/omarchy/plugins/`. Nothing in `/usr/share/omarchy/` is modified.
+
+## Ticks are not a budget unit
+
+The reader's CPU budget is expressed in nanoseconds, and the source is
+nanosecond-native or refused:
+
+```
+C_cpu(a) = schedstat.runtime_ns(a)          if readable
+         = CLOCK_THREAD_CPUTIME_ID          if tid == current_tid
+         = bottom, with a reason            otherwise
+```
+
+There is no tick fallback. `/proc/self/task/<tid>/stat` fields 14 and 15 are in
+`USER_HZ` ticks, so at 100 Hz every reading is rounded to 10 ms; against a 100 ms
+bound that is 10% of the budget, and the row would report a precision it does not
+have. The daemon's own overhead numerator is a `schedstat` sum over its threads for
+the same reason. Its `/proc/stat` denominator stays tick-sourced, because a tick in
+a denominator scales both sides of a long interval rather than quantizing the
+measured quantity.
+
+The plugin and the TUI therefore show `cpu_ns` against `budget_ns`, or `unmeasured`
+with the reason. They do not show ticks as though ticks were the unit.
+
+## Every gate row carries its formula and its proof
+
+A row is `(id, formula, value, evidence, proof, reason)`:
+
+| Evidence | Condition |
+|---|---|
+| 4 | measured, and the formula has a proof |
+| 3 | measured, formula unproved |
+| 0 | unmeasured, with a reason |
+
+`proofs.PROOFS` is the single source of the `proof` field. F-046, F-049, F-050,
+F-052, F-053, F-094, F-095, F-097 and F-100 are **proof missing** in
+`darkfini-math`, so the rows binding them are evidence level 3 and say so. Only
+F-identity, proved by `spec/identity.lean`, reaches level 4. Adding the companion
+Lean definitions is a one-line change in `proofs.py` and moves every bound row
+together.
+
+A row with neither a value nor a reason is rejected by the emitter, because a
+silent row reads as a pass.
+
+## The derived operators are rows, not prose
+
+| Module | Row |
+|---|---|
+| `life.py` | `dead(B)` / `alive(S)` from a measured boundary and activity |
+| `alignment_tensor.py` | `Cell(x . y) = T_align(Cell(x), Cell(y))`, monotone, 81 pairs |
+| `conservation.py` | `work_out <= capacity_in` and `source(S) = 0` |
+| `witness.py` | promotion needs replay; the proof decides the evidence level |
+| `formula_bindings.py` | every cited formula is bound by a module or explicitly unbound |
+
+`dead` on an idle machine is a result, not a failure. The tensor is closed, so
+`CE . CE = CE` is correct and the gate checks monotonicity instead of pretending
+`CE` is unreachable. Conservation refuses rather than passes when either term is
+unmeasured.
 
 `apply.sh` copies the plugin and, when `cargo` is present, builds the TUI into
 `~/.local/bin/omafit`. Or by hand:

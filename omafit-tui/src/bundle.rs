@@ -34,6 +34,8 @@ pub struct Reader {
     #[serde(default)]
     pub budget_ns: u64,
     #[serde(default)]
+    pub cpu_ns: u64,
+    #[serde(default)]
     pub fraction: f64,
     #[serde(default)]
     pub status: String,

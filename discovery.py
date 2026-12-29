@@ -27,6 +27,7 @@ import math
 from dataclasses import dataclass, field
 
 import config
+import witness
 
 
 @dataclass
@@ -122,7 +123,8 @@ def discover(series: dict[str, list[float]],
 
 
 def promote(candidates: list[Candidate],
-            replay_ok: bool) -> list[Candidate]:
+            replay_ok: bool,
+            formula: str | None = None) -> list[Candidate]:
     """Mark candidates as gate rows, but only when replay confirms them.
 
     Returns new `Candidate` objects rather than mutating the input. Mutating was a
@@ -136,23 +138,37 @@ def promote(candidates: list[Candidate],
     is the definition of a coincidence. The reason string records which of the two
     happened so the README row can say "no candidates" and "candidates refused"
     differently.
+
+    Promotion is F-Discovery's rule:
+
+        promote(c) <-> R(pi_c) = 1  and  witness(c) != bottom
+
+    Replay is `R(pi_c)`; the witness is built here and records whether a Lean proof
+    exists. A missing proof does not block promotion — a relation can be real and
+    unproved — but it does mean the promoted row is evidence level 3 rather than 4,
+    and the reason says so rather than leaving the gap implicit.
     """
     out: list[Candidate] = []
     for candidate in candidates:
-        promoted = bool(replay_ok)
+        observed = witness.witness(candidate, replay_ok, formula)
+        promoted = observed.complete
+        if promoted and observed.proof_bearing:
+            why = (f"|corr| {abs(candidate.correlation):.3f} >= theta, replay "
+                   f"confirmed determinism, and {observed.lean_proof} proves the "
+                   f"bound formula")
+        elif promoted:
+            why = (f"|corr| {abs(candidate.correlation):.3f} >= theta and replay "
+                   f"confirmed determinism; proof missing, so this row is evidence 3")
+        else:
+            why = ("correlation reached theta but replay did not confirm it; a "
+                   "relation seen in one run is a coincidence")
         out.append(Candidate(
             left=candidate.left,
             right=candidate.right,
             correlation=candidate.correlation,
             samples=candidate.samples,
             promoted=promoted,
-            reason=(
-                f"|corr| {abs(candidate.correlation):.3f} >= theta and replay "
-                "confirmed determinism"
-                if promoted else
-                "correlation reached theta but replay did not confirm it; a "
-                "relation seen in one run is a coincidence"
-            ),
+            reason=why,
         ))
     return out
 
@@ -190,4 +206,7 @@ def probe() -> dict:
         "theta": config.DISCOVERY_THETA,
         "min_samples": config.DISCOVERY_MIN_SAMPLES,
         "promotion_requires_replay": True,
+        "promotion_requires_proof": False,
+        "evidence_4_requires_proof": True,
+        "fixed_point": "Discovery = mu X. X | Enum | LeanProve | Witness",
     }
