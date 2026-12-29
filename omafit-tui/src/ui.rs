@@ -23,9 +23,56 @@ pub struct AppState {
     pub preset: u8,
     pub vpower: Arc<Mutex<Option<Value>>>,
     pub vpower_running: Arc<AtomicBool>,
+    /// The panel the mouse last landed on, so a click can select a panel for the
+    /// footer's detail line. `None` means nothing is focused, which is the state
+    /// a keyboard-only user stays in.
+    pub focus: Option<Panel>,
+    /// The panel rectangles from the last draw, so hit-testing uses the geometry
+    /// that is actually on screen rather than a second layout that could drift
+    /// from it. Written by `draw`, read by `panel_at`.
+    pub layout: Vec<(Panel, Rect)>,
 }
 
-pub fn draw(frame: &mut Frame, feed: &Feed, theme: &Theme, app: &AppState) {
+impl AppState {
+    pub fn panel_at(&self, x: u16, y: u16) -> Option<Panel> {
+        self.layout
+            .iter()
+            .find(|(_, rect)| {
+                x >= rect.x
+                    && x < rect.x.saturating_add(rect.width)
+                    && y >= rect.y
+                    && y < rect.y.saturating_add(rect.height)
+            })
+            .map(|(panel, _)| *panel)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Reader,
+    Siphon,
+    Boost,
+    Deadline,
+    Fabric,
+    Npc,
+    Vpower,
+}
+
+impl Panel {
+    pub fn title(self) -> &'static str {
+        match self {
+            Panel::Reader => "Reader",
+            Panel::Siphon => "Siphon",
+            Panel::Boost => "Boost",
+            Panel::Deadline => "Deadline",
+            Panel::Fabric => "Fabric",
+            Panel::Npc => "NPC / classes",
+            Panel::Vpower => "V-Power",
+        }
+    }
+}
+
+pub fn draw(frame: &mut Frame, feed: &Feed, theme: &Theme, app: &mut AppState) {
     let bg = theme.color("main_bg");
     frame.render_widget(Clear, frame.area());
     frame.render_widget(
@@ -50,12 +97,18 @@ pub fn draw(frame: &mut Frame, feed: &Feed, theme: &Theme, app: &AppState) {
     );
 
     let body = chunks[1];
+    // The panel rectangles are recorded as each panel draws, so `panel_at`
+    // hit-tests the geometry actually on screen. A second layout for hit-testing
+    // would be a copy that drifts, and the bug would be a click landing on the
+    // wrong panel in some presets only.
+    let mut layout: Vec<(Panel, Rect)> = Vec::with_capacity(7);
     match app.preset {
-        2 => draw_compact(frame, body, feed, theme),
-        3 => draw_reader_focus(frame, body, feed, theme),
-        4 => draw_execution_plane(frame, body, feed, theme, app),
-        _ => draw_default_grid(frame, body, feed, theme, app),
+        2 => draw_compact(frame, body, feed, theme, app, &mut layout),
+        3 => draw_reader_focus(frame, body, feed, theme, app, &mut layout),
+        4 => draw_execution_plane(frame, body, feed, theme, app, &mut layout),
+        _ => draw_default_grid(frame, body, feed, theme, app, &mut layout),
     }
+    app.layout = layout;
 
     let footer = footer_line(feed, theme, app);
     frame.render_widget(
@@ -156,18 +209,99 @@ fn footer_line(feed: &Feed, theme: &Theme, app: &AppState) -> Line<'static> {
             parts.push(Span::raw(format!("  v-power: {status}")));
         }
     }
+    // The focused panel's headline number, so a click answers "what is this box
+    // telling me" in the same glance as the click itself.
+    if let Some(panel) = app.focus {
+        parts.push(Span::styled(
+            format!("  │ {} ", panel.title()),
+            Style::default().fg(theme.color("hi_fg")),
+        ));
+        parts.push(Span::raw(focus_detail(panel, feed)));
+    }
     Line::from(parts)
 }
 
-fn panel_block<'a>(title: &'a str, theme: &Theme, box_key: &str) -> Block<'a> {
+/// One line of the focused panel's most important value.
+fn focus_detail(panel: Panel, feed: &Feed) -> String {
+    let Some(bundle) = &feed.bundle else {
+        return "no bundle".into();
+    };
+    match panel {
+        Panel::Reader => match &bundle.reader {
+            Some(r) if r.budget_ns > 0 => format!(
+                "{:.1}ms of {:.0}ms budget · {}",
+                r.cpu_ns as f64 / 1e6,
+                r.budget_ns as f64 / 1e6,
+                r.cell
+            ),
+            Some(r) => format!("{} · {}", r.status, r.cell),
+            None => "not reported".into(),
+        },
+        Panel::Siphon => match &bundle.siphon {
+            Some(s) => format!("{} · sent {} · {}", s.status, s.sent_units, s.cell),
+            None => "not reported".into(),
+        },
+        Panel::Boost => match &bundle.boost {
+            Some(b) => format!(
+                "{} · total {:.2} · autocatalytic {}",
+                b.status, b.rate.total, b.autocatalytic
+            ),
+            None => "not reported".into(),
+        },
+        Panel::Deadline => match &bundle.deadline {
+            Some(d) => format!(
+                "{} tasks · {} misses · worst {}ns",
+                d.tasks, d.misses, d.worst_latency_ns
+            ),
+            None => "not reported".into(),
+        },
+        Panel::Fabric => match &bundle.fabric {
+            Some(f) => format!(
+                "usable {:.2} · {} peers · reachable {}",
+                f.usable, f.peers, f.reachable
+            ),
+            None => "not reported".into(),
+        },
+        Panel::Npc => match &bundle.npc {
+            Some(n) => format!(
+                "gen {} · {} resident · {} retired",
+                n.generation, n.resident, n.retired
+            ),
+            None => "not reported".into(),
+        },
+        Panel::Vpower => {
+            "press v to probe".into()
+        }
+    }
+}
+
+/// The block for a panel, with a focus marker when the mouse has selected it.
+///
+/// The focused panel's title gains a dot and its border switches to the theme's
+/// highlight colour. That is the whole affordance: a click has to produce a visible
+/// change or the user cannot tell whether it registered, and a monitor that responds
+/// invisibly is indistinguishable from one that does not respond.
+fn focus_block<'a>(panel: Panel, theme: &Theme, box_key: &str, app: &AppState) -> Block<'a> {
+    let focused = app.focus == Some(panel);
+    let title = if focused {
+        format!(" {} ● ", panel.title())
+    } else {
+        format!(" {} ", panel.title())
+    };
+    let border = if focused {
+        theme.color("hi_fg")
+    } else {
+        theme.box_color(box_key)
+    };
     Block::default()
         .title(title)
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.box_color(box_key)))
+        .border_style(Style::default().fg(border))
         .style(Style::default().fg(theme.color("main_fg")).bg(theme.color("main_bg")))
 }
 
-fn draw_default_grid(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
+fn draw_default_grid(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme,
+                     app: &AppState, layout: &mut Vec<(Panel, Rect)>) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Percentage(40), Constraint::Percentage(35), Constraint::Percentage(25)])
@@ -176,8 +310,10 @@ fn draw_default_grid(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, 
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(rows[0]);
-    draw_reader(frame, top[0], feed, theme);
-    draw_siphon(frame, top[1], feed, theme);
+    layout.push((Panel::Reader, top[0]));
+    draw_reader(frame, top[0], feed, theme, app);
+    layout.push((Panel::Siphon, top[1]));
+    draw_siphon(frame, top[1], feed, theme, app);
 
     let mid = Layout::default()
         .direction(Direction::Horizontal)
@@ -187,34 +323,45 @@ fn draw_default_grid(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, 
             Constraint::Percentage(33),
         ])
         .split(rows[1]);
-    draw_boost(frame, mid[0], feed, theme);
-    draw_deadline(frame, mid[1], feed, theme);
-    draw_fabric(frame, mid[2], feed, theme);
+    layout.push((Panel::Boost, mid[0]));
+    draw_boost(frame, mid[0], feed, theme, app);
+    layout.push((Panel::Deadline, mid[1]));
+    draw_deadline(frame, mid[1], feed, theme, app);
+    layout.push((Panel::Fabric, mid[2]));
+    draw_fabric(frame, mid[2], feed, theme, app);
 
     let bot = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(65), Constraint::Percentage(35)])
         .split(rows[2]);
-    draw_npc(frame, bot[0], feed, theme);
+    layout.push((Panel::Npc, bot[0]));
+    draw_npc(frame, bot[0], feed, theme, app);
+    layout.push((Panel::Vpower, bot[1]));
     draw_vpower_box(frame, bot[1], feed, theme, app);
 }
 
-fn draw_compact(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
+fn draw_compact(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme,
+                app: &AppState, layout: &mut Vec<(Panel, Rect)>) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(area);
-    draw_reader(frame, cols[0], feed, theme);
+    layout.push((Panel::Reader, cols[0]));
+    draw_reader(frame, cols[0], feed, theme, app);
     let right = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(cols[1]);
-    draw_fabric(frame, right[0], feed, theme);
-    draw_boost(frame, right[1], feed, theme);
+    layout.push((Panel::Fabric, right[0]));
+    draw_fabric(frame, right[0], feed, theme, app);
+    layout.push((Panel::Boost, right[1]));
+    draw_boost(frame, right[1], feed, theme, app);
 }
 
-fn draw_reader_focus(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
-    draw_reader(frame, area, feed, theme);
+fn draw_reader_focus(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme,
+                     app: &AppState, layout: &mut Vec<(Panel, Rect)>) {
+    layout.push((Panel::Reader, area));
+    draw_reader(frame, area, feed, theme, app);
 }
 
 /// Preset 4: the execution plane as a stack — reader at the top, then the two
@@ -225,7 +372,8 @@ fn draw_reader_focus(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) 
 /// probe, then the two paths that move work (siphon and boost), then the machine
 /// it lands on. The reader gets more than half the width because its `selected`
 /// line and reason are the longest strings in the bundle.
-fn draw_execution_plane(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
+fn draw_execution_plane(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme,
+                        app: &AppState, layout: &mut Vec<(Panel, Rect)>) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -239,27 +387,34 @@ fn draw_execution_plane(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Them
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(68), Constraint::Percentage(32)])
         .split(rows[0]);
-    draw_reader(frame, top[0], feed, theme);
+    layout.push((Panel::Reader, top[0]));
+    draw_reader(frame, top[0], feed, theme, app);
+    layout.push((Panel::Vpower, top[1]));
     draw_vpower_box(frame, top[1], feed, theme, app);
 
     let paths = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(rows[1]);
-    draw_siphon(frame, paths[0], feed, theme);
-    draw_boost(frame, paths[1], feed, theme);
+    layout.push((Panel::Siphon, paths[0]));
+    draw_siphon(frame, paths[0], feed, theme, app);
+    layout.push((Panel::Boost, paths[1]));
+    draw_boost(frame, paths[1], feed, theme, app);
 
     let machine = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(34), Constraint::Percentage(33), Constraint::Percentage(33)])
         .split(rows[2]);
-    draw_fabric(frame, machine[0], feed, theme);
-    draw_deadline(frame, machine[1], feed, theme);
-    draw_npc(frame, machine[2], feed, theme);
+    layout.push((Panel::Fabric, machine[0]));
+    draw_fabric(frame, machine[0], feed, theme, app);
+    layout.push((Panel::Deadline, machine[1]));
+    draw_deadline(frame, machine[1], feed, theme, app);
+    layout.push((Panel::Npc, machine[2]));
+    draw_npc(frame, machine[2], feed, theme, app);
 }
 
-fn draw_reader(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
-    let block = panel_block(" Reader ", theme, "cpu_box");
+fn draw_reader(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
+    let block = focus_block(Panel::Reader, theme, "cpu_box", app);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -347,8 +502,8 @@ fn draw_reader(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
     );
 }
 
-fn draw_siphon(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
-    let block = panel_block(" Siphon ", theme, "net_box");
+fn draw_siphon(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
+    let block = focus_block(Panel::Siphon, theme, "net_box", app);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let text = match &feed.bundle {
@@ -364,8 +519,8 @@ fn draw_siphon(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
 }
 
-fn draw_boost(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
-    let block = panel_block(" Boost ", theme, "proc_box");
+fn draw_boost(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
+    let block = focus_block(Panel::Boost, theme, "proc_box", app);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let text = match &feed.bundle {
@@ -387,8 +542,8 @@ fn draw_boost(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
 }
 
-fn draw_deadline(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
-    let block = panel_block(" Deadline ", theme, "proc_box");
+fn draw_deadline(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
+    let block = focus_block(Panel::Deadline, theme, "proc_box", app);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let text = match &feed.bundle {
@@ -404,8 +559,8 @@ fn draw_deadline(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
 }
 
-fn draw_fabric(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
-    let block = panel_block(" Fabric ", theme, "net_box");
+fn draw_fabric(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
+    let block = focus_block(Panel::Fabric, theme, "net_box", app);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let text = match &feed.bundle {
@@ -421,8 +576,8 @@ fn draw_fabric(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
 }
 
-fn draw_npc(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
-    let block = panel_block(" NPC / classes ", theme, "mem_box");
+fn draw_npc(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
+    let block = focus_block(Panel::Npc, theme, "mem_box", app);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -447,7 +602,7 @@ fn draw_npc(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
 }
 
 fn draw_vpower_box(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
-    let block = panel_block(" V-Power ", theme, "mem_box");
+    let block = focus_block(Panel::Vpower, theme, "mem_box", app);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
