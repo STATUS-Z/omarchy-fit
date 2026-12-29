@@ -832,10 +832,18 @@ class ExecutionPlane:
                 delta.reasons.setdefault("siphon", "no critical work this tick")
                 return
 
-            deadline_ns = min(deadlines.values()) if deadlines else 0
+            # `deadlines` holds durations (how long the work has), but the siphon
+            # compares against an absolute monotonic clock. Passing the duration
+            # directly made every send refuse with "deadline already passed",
+            # because 1.5e9 ns is always less than the monotonic clock's ~1e14.
+            # Converting to an absolute instant here is what makes the comparison
+            # the same kind of quantity on both sides.
+            now = time.monotonic_ns()
+            remaining_ns = min(deadlines.values()) if deadlines else 0
+            deadline_abs_ns = (now + int(remaining_ns)) if remaining_ns else 0
             receipt = self._siphon.send(
-                siphon_module.Critical(units=units, deadline_ns=int(deadline_ns)),
-                now_ns=time.monotonic_ns(),
+                siphon_module.Critical(units=units, deadline_ns=deadline_abs_ns),
+                now_ns=now,
             )
             self._siphon_last = receipt
             stats = self._siphon.stats
