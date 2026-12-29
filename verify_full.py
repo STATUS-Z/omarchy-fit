@@ -363,29 +363,57 @@ def check_deadline_inheritance(report: dict) -> bool:
     The graph is synthetic so the arithmetic is checkable: a 2ms deadline on `a`
     with a 200us hop must give `b` a 1.8ms effective deadline, and a partner with a
     longer configured deadline must be tightened to that value.
+
+    The node IDs are synthetic too, and they must not collide with real kernel
+    threads. `Coupling.switch` reads `/proc/<pid>/comm` to skip kernel threads, so a
+    literal id of 20 resolves to whatever the running kernel calls pid 20 -- on this
+    machine `migration/0`, which was silently dropping the edge and making the row
+    fail for a reason that had nothing to do with inheritance. Ids here are picked
+    from the top of the pid space, above any plausible live task, and asserted to be
+    non-kernel below so a future collision fails loudly instead of silently.
     """
     import cgraph
     import deadline_inheritance
 
-    graph = cgraph.Coupling(k=4)
-    # a=10 -> b=20, repeated so the partner survives eviction.
-    for _ in range(5):
-        graph.switch(10, 20)
-    graph.switch(20, 30)
+    # High ids, so /proc/<id> is absent and _is_kernel_thread returns False. An
+    # absent pid is deliberately treated as "not a kernel thread" by cgraph, which
+    # is what makes these safe as synthetic nodes.
+    a, b, c = 4_000_001, 4_000_002, 4_000_003
 
-    inherited = deadline_inheritance.inherit({10: 2_000_000}, graph)
+    graph = cgraph.Coupling(k=4)
+    # a -> b, repeated so the partner survives eviction.
+    for _ in range(5):
+        graph.switch(a, b)
+    graph.switch(b, c)
+
+    # The premise of the fixture: these ids must not be kernel threads, or the
+    # edges above were dropped and the assertions below would be testing nothing.
+    ids_are_synthetic = not any(
+        cgraph._is_kernel_thread(pid) for pid in (a, b, c)
+    )
+    if not ids_are_synthetic:
+        report["deadline_inheritance"] = {
+            "ok": False,
+            "reason": (
+                f"synthetic node ids {a}, {b}, {c} resolve to live kernel threads; "
+                f"the coupling graph would drop them and this row would test nothing"
+            ),
+        }
+        return False
+
+    inherited = deadline_inheritance.inherit({a: 2_000_000}, graph)
     hop = inherited.hop_ns
-    b_deadline = inherited.deadlines.get(20)
+    b_deadline = inherited.deadlines.get(b)
 
     arithmetic_ok = (
         hop == config.HOP_DELTA_NS
         and b_deadline == 2_000_000 - config.HOP_DELTA_NS
-        and inherited.tightened.get(20) == b_deadline
+        and inherited.tightened.get(b) == b_deadline
     )
 
     # Inheritance must never raise a configured deadline.
-    loosened = deadline_inheritance.inherit({10: 500_000, 20: 10_000_000}, graph)
-    no_loosen = loosened.deadlines.get(20, 0) <= 10_000_000
+    loosened = deadline_inheritance.inherit({a: 500_000, b: 10_000_000}, graph)
+    no_loosen = loosened.deadlines.get(b, 0) <= 10_000_000
 
     # Thermal: on a machine with no zone the deadline is unchanged, with a reason.
     reading = deadline_inheritance.thermal()

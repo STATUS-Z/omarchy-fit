@@ -8,3 +8,4 @@ scheduler/target/
 full_delta_report.json
 bpf/include/
 omafit-tui/target/
+dist/

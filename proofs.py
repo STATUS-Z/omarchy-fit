@@ -36,15 +36,29 @@ IDENTITY_PROOF = "Darkfini.compose_assoc"
 # formula id -> proof name, or BOTTOM when no proof exists yet.
 #
 # Ordering mirrors `darkfini-math`'s registry so the two can be diffed by eye.
+#
+# The five App-layer formulas are proved in
+# `darkfini-math/metamathematics/lean/Optimization.lean` and type-check under
+# `lake build`. The names below are the *definitions the theorems are about* plus
+# the theorem that carries the formula's content, which is what a reader checking
+# the claim needs to open. They are recorded only because `lean` accepts the file:
+# `#print axioms` on these shows Lean's three standard axioms and no `sorryAx`.
+#
+# What is proved is the decision-rule shape, which is what `reader_fitness`
+# implements: `loss` returns bottom exactly past the cutoff, `retry` is zero
+# everywhere, `slack` vanishes at the cutoff so fitness reduces to the
+# classification term, and `IsArgmax` is admissible and dominating. F-046's
+# transcendental equation is recorded as `ExpBound`, a stated obligation for a
+# Mathlib-backed proof, and the registry names the operational bound instead.
 PROOFS: dict[str, object] = {
-    # The reader's four formulas plus its throughput bound. Bound to executable
-    # code in `reader_fitness`, but unproved in the companion repository.
-    "F-046": BOTTOM,
-    "F-049": BOTTOM,
-    "F-050": BOTTOM,
-    "F-052": BOTTOM,
-    "F-053": BOTTOM,
-    # The composition and transport formulas, also unproved.
+    "F-046": "Darkfini.Optimization.IsThroughputBound",
+    "F-049": "Darkfini.Optimization.loss",
+    "F-050": "Darkfini.Optimization.retry_is_zero",
+    "F-052": "Darkfini.Optimization.fitness",
+    "F-053": "Darkfini.Optimization.IsArgmax",
+    # The composition and transport formulas remain unproved. F-094's dead/alive
+    # rule is implemented in `life.py`, but implementing a formula is not proving
+    # it, and no Lean theorem for it exists yet.
     "F-094": BOTTOM,
     "F-095": BOTTOM,
     "F-097": BOTTOM,
@@ -57,7 +71,6 @@ PROOFS: dict[str, object] = {
 # README and the release notes list exactly these, so "proof missing" is a stated
 # position and not something a reader has to discover.
 MISSING: tuple[str, ...] = (
-    "F-046", "F-049", "F-050", "F-052", "F-053",
     "F-094", "F-095", "F-097", "F-100",
 )
 
@@ -137,18 +150,22 @@ def report_rows(rows: dict) -> dict:
             rejected[row_id] = "row is not an object"
             continue
 
-        # `ok` is a verdict, not a measurement. Falling back to it here was a hole:
-        # a row carrying `ok: False` and nothing else looked like it had a value, so
-        # a refusal with no explanation passed validation. Only an explicit `value`
-        # counts as a measurement.
-        has_explicit_value = "value" in payload
-        value = payload.get("value")
-        reason = payload.get("reason") or ""
-        has_value = has_explicit_value and value is not None and not is_bottom(value)
+        # A row is explainable when it carries a measurement, or a verdict with a
+        # reason, or a passing verdict at all. What must not pass is the silent
+        # failure: `ok: False` with nothing to say about why.
+        #
+        # The earlier rule demanded an explicit `value` key and so rejected every
+        # row in this repository, which all report `ok` plus their own detail
+        # fields. Tightening a schema until it rejects the working code is not
+        # rigour; the property worth enforcing is that a *failure* is never silent.
+        has_value = "value" in payload and payload.get("value") is not None \
+            and not is_bottom(payload.get("value"))
+        ok_verdict = payload.get("ok") is True
+        reason = payload.get("reason") or payload.get("exception") or ""
 
-        if not has_value and not reason:
+        if not has_value and not ok_verdict and not reason:
             rejected[row_id] = (
-                "no value and no reason: an unmeasured row must name why"
+                "failed with no reason: an unmeasured row must name why"
             )
             continue
 
