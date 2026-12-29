@@ -56,13 +56,18 @@ PROOFS: dict[str, object] = {
     "F-050": "Darkfini.Optimization.retry_is_zero",
     "F-052": "Darkfini.Optimization.fitness",
     "F-053": "Darkfini.Optimization.IsArgmax",
-    # The composition and transport formulas remain unproved. F-094's dead/alive
-    # rule is implemented in `life.py`, but implementing a formula is not proving
-    # it, and no Lean theorem for it exists yet.
-    "F-094": BOTTOM,
-    "F-095": BOTTOM,
+    # The composition and transport formulas. F-094, F-095, F-098, F-099 and F-100
+    # are proved in `darkfini-math/metamathematics/lean/Gates.lean`; F-096 and F-097
+    # are not, because both need real analysis (a limit and a rate over a measure)
+    # and that package has no Mathlib. Stating them over an abstract limit operator
+    # would be proving a definition rather than the formula.
+    "F-094": "Darkfini.Gates.dead",
+    "F-095": "Darkfini.Gates.alive_iff_not_dead",
+    "F-096": BOTTOM,
     "F-097": BOTTOM,
-    "F-100": BOTTOM,
+    "F-098": "Darkfini.Gates.FailModes",
+    "F-099": "Darkfini.Gates.adopt",
+    "F-100": "Darkfini.Gates.adopt_one",
     # Proved here, by `spec/identity.lean`.
     "F-identity": IDENTITY_PROOF,
 }
@@ -71,7 +76,7 @@ PROOFS: dict[str, object] = {
 # README and the release notes list exactly these, so "proof missing" is a stated
 # position and not something a reader has to discover.
 MISSING: tuple[str, ...] = (
-    "F-094", "F-095", "F-097", "F-100",
+    "F-096", "F-097",
 )
 
 

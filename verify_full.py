@@ -1131,9 +1131,9 @@ def check_life(report: dict) -> bool:
     report["life"] = {
         "ok": ok,
         "value": measured.as_dict()["state"] if measured.ok else None,
-        "formula": "",
-        "evidence": 3 if measured.ok else 0,
-        "proof": "",
+        "formula": "F-094",
+        "evidence": proofs.evidence_of(measured.as_dict()["state"] if measured.ok else None, "F-094"),
+        "proof": proofs.proof_of("F-094"),
         "reason": measured.reason,
         **measured.as_dict(),
     }
@@ -1212,9 +1212,9 @@ def check_adoption(report: dict) -> bool:
     report["adoption"] = {
         "ok": checked["ok"],
         "value": len(checked["adopted"]),
-        "formula": "",
-        "evidence": 3 if checked["ok"] else 0,
-        "proof": "",
+        "formula": "F-099",
+        "evidence": proofs.evidence_of(len(checked["adopted"]), "F-099"),
+        "proof": proofs.proof_of("F-099"),
         "reason": "" if checked["ok"] else (
             f"drift: {checked['drift']}" if checked["drift"]
             else f"unaccounted: {checked['unaccounted']}"),
