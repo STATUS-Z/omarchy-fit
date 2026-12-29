@@ -49,6 +49,7 @@ fn main() -> Result<()> {
             live: false,
             reason: String::from("starting"),
         },
+        history: Default::default(),
     }));
 
     let _collector = spawn_collector(cfg.bundle_path.clone(), cfg.update_ms, Arc::clone(&shared));

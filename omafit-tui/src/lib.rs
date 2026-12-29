@@ -8,6 +8,7 @@ pub mod backend;
 pub mod bundle;
 pub mod collector;
 pub mod config;
+pub mod sparkline;
 pub mod term;
 pub mod theme;
 pub mod ui;

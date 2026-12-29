@@ -1,5 +1,6 @@
 use crate::bundle::age_seconds;
 use crate::collector::Feed;
+use crate::sparkline::Sparkline;
 use crate::theme::Theme;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -276,19 +277,73 @@ fn draw_reader(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme) {
         .gauge_style(Style::default().fg(theme.color("title")))
         .percent(pct)
         .label(format!("{pct:.1}% of {}ms budget", reader.budget_ns / 1_000_000));
+
+    // The gauge says where the reader is now; the sparkline says where it has
+    // been. A reader that sits at 95% is a different problem from one that spikes
+    // to 95% once a minute, and only the second one is visible in a graph.
+    let cpu_series = feed.series(|s| s.reader_fraction);
+    let latency_series = feed.series(|s| s.latency_ms);
+    let cutoff_ms = reader.cutoff_ns as f32 / 1e6;
+
+    // Height budget: gauge 3, sparkline up to 3, then the text. On a short panel
+    // the sparkline is the first thing dropped, because the numbers are what the
+    // panel is for.
+    let spark_h = if inner.height >= 14 { 3 } else { 0 };
     let split = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(3)])
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Length(spark_h),
+            Constraint::Min(3),
+        ])
         .split(inner);
     frame.render_widget(gauge, split[0]);
 
+    if spark_h > 0 {
+        let spark_rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Length(spark_h - 1)])
+            .split(split[1]);
+
+        // CPU as a fraction of budget, with 1.0 marked. The marker is what turns
+        // the graph from a wiggle into a judgement: everything above the dots is
+        // over budget.
+        frame.render_widget(
+            Sparkline::new(&cpu_series)
+                .bounds(0.0, 1.25)
+                .marker(1.0, Style::default().fg(theme.color("temp_end")))
+                .style(Style::default().fg(theme.color("cpu_box"))),
+            spark_rows[1],
+        );
+        let _ = spark_rows[0];
+
+        // Latency shares the band, scaled to its own cutoff so the marker means
+        // the same thing there. Drawn on the same rows would collide, so it is
+        // only shown when there is room for both.
+        if spark_h >= 3 && inner.height >= 18 {
+            frame.render_widget(
+                Sparkline::new(&latency_series)
+                    .bounds(0.0, cutoff_ms.max(1.0) * 1.25)
+                    .marker(cutoff_ms, Style::default().fg(theme.color("temp_end")))
+                    .style(Style::default().fg(theme.color("net_box"))),
+                spark_rows[0],
+            );
+        }
+    }
+
     let text = format!(
-        "status: {}\ncell: {}\nprocessed: {}\nselected: {}\n{}",
-        reader.status, reader.cell, reader.processed, reader.selected, reader.reason
+        "status: {}  cell: {}\nlatency: {:.1}ms of {:.0}ms\nprocessed: {}\nselected: {}\n{}",
+        reader.status,
+        reader.cell,
+        reader.latency_ns as f64 / 1e6,
+        cutoff_ms,
+        reader.processed,
+        reader.selected,
+        reader.reason
     );
     frame.render_widget(
         Paragraph::new(text).wrap(Wrap { trim: true }),
-        split[1],
+        split[2],
     );
 }
 

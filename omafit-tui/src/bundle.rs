@@ -36,6 +36,10 @@ pub struct Reader {
     #[serde(default)]
     pub cpu_ns: u64,
     #[serde(default)]
+    pub latency_ns: u64,
+    #[serde(default)]
+    pub cutoff_ns: u64,
+    #[serde(default)]
     pub fraction: f64,
     #[serde(default)]
     pub status: String,
