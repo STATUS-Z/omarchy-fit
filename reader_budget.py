@@ -207,18 +207,30 @@ def decide(first: ThreadSample | None,
     window_s = elapsed_ns / 1e9
     source = second.source
 
-    if cpu_ns > budget_ns:
+    # The budget is a rate -- `H_reader` is "0.1 core-seconds", meaning 0.1 s of CPU
+    # per second of wall time -- but `cpu_ns` is a total accumulated over the whole
+    # window. Comparing them directly is comparing a total against a rate, and it
+    # reports an overrun whenever the window is longer than one second.
+    #
+    # Measured: a 2 s window at 19% of a core accumulates 387 ms of CPU, which
+    # against a 100 ms budget reads as 387% over. The reader was inside its bound
+    # the whole time. Scaling the budget by the window is what makes the comparison
+    # the same kind of quantity on both sides.
+    window_budget_ns = int(budget_ns * window_s)
+
+    if cpu_ns > window_budget_ns:
         # F-049: Loss(a) = bottom. F-050: Retry(a) = 0. The caller must not
         # re-run this candidate inside the same window.
         return BudgetDecision(
-            ok=False, cpu_ns=cpu_ns, budget_ns=budget_ns, window_s=window_s,
+            ok=False, cpu_ns=cpu_ns, budget_ns=window_budget_ns, window_s=window_s,
             loss="\u22a5", retry=0, source=source,
             reason=(f"reader used {cpu_ns}ns CPU over {window_s:.2f}s, "
-                    f"budget {budget_ns}ns"),
+                    f"budget {window_budget_ns}ns "
+                    f"({budget_ns}ns/s x {window_s:.2f}s)"),
         )
 
     return BudgetDecision(
-        ok=True, cpu_ns=cpu_ns, budget_ns=budget_ns, window_s=window_s,
+        ok=True, cpu_ns=cpu_ns, budget_ns=window_budget_ns, window_s=window_s,
         loss=0, retry=0, source=source, reason="",
     )
 

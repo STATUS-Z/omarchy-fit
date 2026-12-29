@@ -609,8 +609,17 @@ class Fit:
 
         self.trace.narrow(wanted)
 
-    @staticmethod
-    def _compositor_pids():
+    # Compositor pids change only when the compositor or quickshell restarts, but
+    # the scan below walks all of /proc and opens two files per matching process.
+    # Measured with py-spy on the live daemon: 10.9% of all samples, split across
+    # two entries, which is what a repeated filesystem walk on a hot path looks
+    # like. A short TTL keeps a restart visible within one window without paying
+    # for the walk on every tick.
+    _COMPOSITOR_TTL_NS = 2_000_000_000
+    _compositor_cache: tuple[int, frozenset[int]] | None = None
+
+    @classmethod
+    def _compositor_pids(cls) -> set[int]:
         """The compositor, its render threads, and quickshell — all kept out.
 
         Read from the process table rather than configured: pids change on every
@@ -625,7 +634,25 @@ class Fit:
         the filter, versus 15% without.
 
         `set_event_pid` accepts both pids and tids, so both are collected here.
+
+        The result is cached for `_COMPOSITOR_TTL_NS`. Profiling the live daemon put
+        this function at 10.9% of samples because it walked the whole process table
+        on every tick; the set only changes when a compositor restarts, so the walk
+        is worth doing once per window rather than once per tick.
         """
+        import time as _time
+
+        cached = cls._compositor_cache
+        if cached is not None and _time.monotonic_ns() - cached[0] < cls._COMPOSITOR_TTL_NS:
+            return set(cached[1])
+
+        found = cls._scan_compositor_pids()
+        cls._compositor_cache = (_time.monotonic_ns(), frozenset(found))
+        return found
+
+    @staticmethod
+    def _scan_compositor_pids() -> set[int]:
+        """The uncached /proc walk. See `_compositor_pids` for what it looks for."""
         import os as _os
 
         # A process whose job is to repaint the screen switches whether or not the

@@ -188,6 +188,11 @@ class ReaderState:
     retry: int = 0
     fraction: float = 0.0
     budget_ns: int = 0
+    # The rate the budget is expressed in, and the window it was scaled by. Kept
+    # alongside `budget_ns` so a reader can check `cpu_ns <= budget_ns` without
+    # having to know which of the two quantities is the rate and which the total.
+    budget_rate_ns: int = 0
+    window_s: float = 0.0
     cutoff_ns: int = 0
     cell: str = "LG"
     # A default must carry a reason, because `validate()` rejects `not_run` with

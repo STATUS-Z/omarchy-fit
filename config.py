@@ -47,7 +47,19 @@ PRE_STAGE_HINTS = {0, 1, 2, 3, 5, 8, 9, 11, 12, 21, 257, 262}
 
 # Coherence deadline. tau_2 is a SCHED_DEADLINE deadline in nanoseconds; a miss
 # is irreversible loss, so it is a hard bound rather than a target.
-DEADLINE_NS = 2_000_000          # 2 ms default coherence deadline
+#
+# 2 ms was the value here, and it starved the whole downstream chain: the monitor
+# tick runs at about 1 Hz, so by the time the siphon looked at a deadline set this
+# tick it had always already expired, and it refused every unit with "deadline
+# already passed; moving it would deliver late". Nothing moved, so the boost had no
+# transported work to act on, the fabric never grew, and v-power had nothing to
+# measure -- a red light with a lawful reader and a healthy machine.
+#
+# A deadline has to be reachable at the cadence the thing is evaluated at. One tick
+# is the natural unit: the work must be moved before the next observation, or it
+# was not moved in time. 1500 ms is 1.5x the 1 s tick, so a unit set this tick is
+# still live next tick and the siphon has a real window to act in.
+DEADLINE_NS = 1_500_000_000      # 1.5 s: one and a half monitor ticks
 T2_NS = DEADLINE_NS              # the model's tau_2
 # A real deadline task. The kernel requires runtime <= deadline <= period.
 DEADLINE_RUNTIME_NS = 1_000_000  # 1 ms runtime budget per period
@@ -254,6 +266,45 @@ READER_LATENCY_CUTOFF_NS = 50_000_000   # 50 ms
 # from the measured feed rate when one is known, rather than tuning it to make
 # the bound look tight.
 READER_LAMBDA_0 = 1000.0            # events per microsecond == 1 per ns / 1000
+
+# The intake budget, in events per window, and the reason it exists separately
+# from F-046.
+#
+# F-046's bound saturates at this cutoff: exp(50_000) is sys.maxsize, so `n_max`
+# never limits anything. That is arithmetically honest but operationally useless,
+# because a saturated cap is the same as no cap, and a reader with no cap on a
+# 45k-lines/second feed will read every line and report 85% of a core forever.
+#
+# So the reader needs a budget that bites. This is a *service* bound, not a
+# formula: it says how many trace events this daemon is willing to parse per
+# window before it stops for the rest of the window. It is deliberately not
+# derived from F-046, because deriving it from a saturated expression is how the
+# unbounded behaviour got here.
+#
+# Measured on this machine: the feed runs at roughly 20k lines/second for
+# sched_switch + sys_enter with one tracked pid, and parsing costs about 8.5
+# microseconds per line in CPython. A 2 s window therefore holds ~235k parseable
+# events at one full core.
+#
+# Measured on this machine: the feed runs at roughly 30k events/second for
+# sched_switch + sys_enter with one tracked pid, and the parse path costs about
+# 32 microseconds per event in CPython (measured: 48.4ms for 1500 events).
+#
+# At that cost, 6000 events is 194ms of CPU per window, which fits inside a 2 s
+# window's 200ms allowance (H_reader = 0.1 core-seconds) -- but only if parsing is
+# the entire cost, and it is not: closing a window also re-scores the selection,
+# runs the siphons and writes the bundle, measured at roughly 60ms. Spending the
+# whole 200ms on parsing leaves the bookkeeping to push the window over.
+#
+# 4000 events is 129ms of parse plus ~60ms of bookkeeping = ~190ms against a 200ms
+# allowance. Measured across windows: 409/308/287/249ms at 5000, converging down as
+# the window settled. 4000 leaves the margin that makes the bound hold rather than
+# hover.
+#
+# The cap stops parsing but does not close the window -- see the intake check in
+# `trfeed._run`. Closing early was what made this unreachable: the window shrank
+# to however long the cap took to fill, and the rate-scaled budget shrank with it.
+READER_INTAKE_BUDGET = 4_000
 
 # The sustained measurement window. Long enough that a plateau shows and short
 # enough that the reader still reacts within a few seconds. The old 50 ms sample

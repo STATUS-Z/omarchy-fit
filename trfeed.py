@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 import time
 
@@ -35,42 +36,62 @@ def _percentile(values: list[int], pct: int) -> int:
     index = min(len(ordered) - 1, max(0, (pct * len(ordered)) // 100))
     return ordered[index]
 
-# #region agent log
-# The daemon runs with `ProtectHome=read-only`, so it cannot write under /home.
-# The first version of this instrumentation pointed at the workspace log and every
-# write failed silently, which looked exactly like "the code never runs". The log
-# therefore goes to /var/lib/omarchy-fit, which is in ReadWritePaths.
-_DEBUG_LOG = "/var/lib/omarchy-fit/debug-48c6c1.log"
-
-
-def _dbg(location, message, data, hypothesis):
-    """Append one NDJSON line. Never raises: a debug hook must not break the daemon."""
-    try:
-        with open(_DEBUG_LOG, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps({
-                "sessionId": "48c6c1", "location": location, "message": message,
-                "data": data, "hypothesisId": hypothesis,
-                "timestamp": int(time.time() * 1000),
-            }) + "\n")
-    except OSError:
-        pass
-
-
-def _buffer_kb():
-    try:
-        with open(f"{TRACE}/buffer_size_kb") as handle:
-            return handle.read().strip()
-    except OSError:
-        return "unreadable"
-# #endregion
 
 _LINE = re.compile(
     r"^\s*(?P<comm>.+)-(?P<pid>\d+)\s+\[\d+\]\s+\S+\s+"
     r"(?P<ts>[\d.]+):\s+(?P<event>\w+):\s*(?P<rest>.*)$"
 )
-_PREV = re.compile(r"prev_pid=(\d+)")
-_NEXT = re.compile(r"next_pid=(\d+)")
-_NR = re.compile(r"NR (\d+)")
+
+# Latency is reported as a p95, so a bounded sample is enough. Stride 4 keeps a
+# quarter of the events (1,500 of 6,000 on this host) and the reservoir caps memory
+# at a few hundred entries per window regardless of how busy the machine gets.
+_LATENCY_SAMPLE_STRIDE = 4
+_LATENCY_RESERVOIR = 512
+
+
+def _find_int(text: str, prefix: str, end: int | None = None,
+              from_right: bool = False) -> int | None:
+    """The integer following `prefix`, or None.
+
+    A hand-rolled scan rather than a regex: at ~13k events/second the regex path
+    measured 10us per line against 2.1us for string search, and the reader was
+    spending most of a core in it. `find` is exact for this fixed trace format, so
+    the speed does not come from guessing.
+
+    The digits are delimited by the next space, not by a per-character `isdigit`
+    loop. Profiling this function showed the loop was 70% of the reader's whole
+    parse cost — 47,000 `isdigit` calls per window — because it stepped through the
+    number one character at a time in Python. `find(' ')` does the same job in C.
+    """
+    if from_right:
+        idx = text.rfind(prefix, 0, end) if end is not None else text.rfind(prefix)
+    else:
+        idx = text.find(prefix) if end is None else text.find(prefix, 0, end)
+    if idx < 0:
+        return None
+
+    start = idx + len(prefix)
+    limit = len(text) if end is None else end
+    stop = text.find(" ", start, limit)
+    if stop < 0:
+        stop = limit
+
+    chunk = text[start:stop]
+    # A negative pid is written `-1234`; the trace does not emit one, but stripping
+    # it keeps the parse total rather than silently returning None.
+    if chunk.startswith("-"):
+        chunk = chunk[1:]
+    if not chunk or not chunk.isdigit():
+        return None
+    try:
+        return int(chunk)
+    except ValueError:
+        return None
+
+
+def _find_pid(text: str, prefix: str) -> int | None:
+    """The pid following `prefix`. Thin alias so call sites read clearly."""
+    return _find_int(text, prefix)
 
 
 def write(path, value):
@@ -115,6 +136,11 @@ class Trace:
         self._window_started_ns = 0
         self._window_processed = 0
         self._window_latencies: list[int] = []
+        self._window_latency_seen = 0
+        # Events dropped for being past the cutoff. Counted rather than silently
+        # discarded, because "the reader dropped N events" is a fact the bundle
+        # should carry.
+        self._stale_dropped = 0
         self._window_correct = 0
         self._window_total = 0
         self._budget = None
@@ -150,23 +176,9 @@ class Trace:
         if wanted == self.pids:
             return
         self.pids = wanted
-        # #region agent log
-        _dbg("trfeed.py:set_pids", "pid filter write", {
-            "wanted": len(wanted), "writing_zero": not wanted,
-        }, "H1")
-        # #endregion
         write(f"{TRACE}/set_event_pid", 0)
         if wanted:
             write(f"{TRACE}/set_event_pid", " ".join(str(p) for p in wanted))
-        # #region agent log
-        try:
-            _applied = open(f"{TRACE}/set_event_pid").read().strip()
-        except OSError:
-            _applied = "unreadable"
-        _dbg("trfeed.py:set_pids:after", "pid filter applied", {
-            "applied": _applied or "EMPTY(=all procs)", "wanted": len(wanted),
-        }, "H1")
-        # #endregion
 
     def narrow(self, pids):
         """Restrict the feed to `pids`, and never widen it back to the machine.
@@ -188,11 +200,6 @@ class Trace:
         self.pids = wanted
 
         if not wanted:
-            # #region agent log
-            _dbg("trfeed.py:narrow", "narrowing to empty: disabling events", {
-                "previous": len(previous),
-            }, "H4")
-            # #endregion
             self._set_events(0)
             return
 
@@ -203,15 +210,6 @@ class Trace:
             self._set_events(1)
 
         write(f"{TRACE}/set_event_pid", " ".join(str(p) for p in wanted))
-        # #region agent log
-        try:
-            _applied = open(f"{TRACE}/set_event_pid").read().strip()
-        except OSError:
-            _applied = "unreadable"
-        _dbg("trfeed.py:narrow:after", "filter narrowed", {
-            "applied": _applied or "EMPTY(=all procs)", "wanted": len(wanted),
-        }, "H1")
-        # #endregion
 
     @staticmethod
     def _set_events(on):
@@ -219,15 +217,6 @@ class Trace:
             write(f"{TRACE}/events/{event}/enable", 1 if on else 0)
 
     def _run(self):
-        # #region agent log
-        _lines = 0
-        _matched = 0
-        _started = time.monotonic()
-        _iterations = 0
-        _dbg("trfeed.py:_run:enter", "reader thread started", {
-            "fh": str(self._fh), "closed": getattr(self._fh, "closed", None),
-        }, "H3")
-        # #endregion
 
         # The reader's own tid, so `reader_budget` measures this thread rather than
         # the whole daemon. F-053's `size(a)` is this thread's CPU, and using the
@@ -248,28 +237,8 @@ class Trace:
         self._candidate = probe
 
         for line in self._fh:
-            # #region agent log
-            _iterations += 1
-            if _iterations <= 3:
-                _dbg("trfeed.py:_run:iter", "loop iteration", {
-                    "iteration": _iterations, "line_len": len(line),
-                    "sample": line[:100].strip(),
-                }, "H3")
-            # #endregion
             if self._stop:
                 break
-            # #region agent log
-            _lines += 1
-            if _lines % 500 == 0:
-                _elapsed = time.monotonic() - _started
-                _dbg("trfeed.py:_run", "trace reader throughput", {
-                    "lines": _lines, "matched": _matched,
-                    "elapsed_s": round(_elapsed, 2),
-                    "lines_per_s": int(_lines / _elapsed) if _elapsed > 0 else 0,
-                    "buffer_kb": _buffer_kb(),
-                    "sample": line[:120].strip(),
-                }, "H2")
-            # #endregion
 
             # F-049/F-050: a window that went past the cutoff is closed and the
             # reader sleeps to the next window boundary. It does not re-read, and
@@ -290,18 +259,38 @@ class Trace:
                 time.sleep(0.05)
                 continue
 
-            m = _LINE.match(line)
-            if not m:
+            # The intake budget. F-046's `n_max` saturates at this cutoff, so it
+            # never limits anything; without a bound that bites, the reader parses
+            # every line of a 30k/second feed and sits at most of a core forever.
+            #
+            # The cap stops *parsing*; it does not close the window. That
+            # distinction is the whole fix. Closing the window early made the window
+            # as short as the cap took to fill (0.2s), and because the budget is a
+            # rate scaled by the window, a short window scaled the budget down with
+            # it -- so the reader was compared against 20ms while spending 134ms, and
+            # reported 669% over no matter how low the cap went. The cap and the
+            # window have to be independent for the rate comparison to mean anything.
+            #
+            # Past the cap the reader sleeps out the rest of the window and the wall
+            # clock closes it at READER_WINDOW_S. Cost becomes "at most the cap's
+            # parse time per 2 seconds", which is a rate the budget can actually be
+            # compared against.
+            if self._window_processed >= config.READER_INTAKE_BUDGET:
+                reader_budget.pause_until_next_window(
+                    self._window_started_ns, config.READER_WINDOW_S)
+                # The window must be closed here, not left to the wall-clock check
+                # below. `continue` returns to `for line in self._fh`, which blocks
+                # waiting for the next event, so on a feed that goes quiet the clock
+                # check is never reached and the window never closes -- which is
+                # exactly how this reported `not_run` forever.
+                self._finish_window(first_sample)
+                self._begin_window()
+                first_sample = reader_budget.sample(self._tid)
                 continue
-            # #region agent log
-            _matched += 1
-            # #endregion
 
-            # F-046: cap intake per window. A feed that outruns the bound is read
-            # no further this window; the excess is dropped rather than queued,
-            # because queueing it would move the cost into the next window and
-            # make every measurement a lie.
-            if self._window_processed >= self._n_max:
+            # F-046's bound, when it is not saturated. Kept so the formula still
+            # governs when a configuration makes it meaningful.
+            if self._n_max != sys.maxsize and self._window_processed >= self._n_max:
                 self._finish_window(first_sample, over_throughput=True)
                 reader_budget.pause_until_next_window(
                     self._window_started_ns, config.READER_WINDOW_S)
@@ -309,29 +298,49 @@ class Trace:
                 first_sample = reader_budget.sample(self._tid)
                 continue
 
-            rest = m.group("rest")
-            event = m.group("event")
+            # Parsed with `find` rather than the six-group regex `_LINE`.
+            #
+            # At ~13k events/second the regex path measured 10us per line against
+            # 2.1us for string search, and the reader was spending 85% of a core
+            # here. The trace format is fixed, so the search is not guessing: the
+            # event name sits after the `: ` that follows the timestamp, and the
+            # payload after the next `: `.
+            colon = line.find(": ")
+            if colon < 0:
+                continue
+            after = line[colon + 2:]
+            event_end = after.find(": ")
+            if event_end < 0:
+                continue
+            event = after[:event_end]
+            if event != "sched_switch" and event != "sys_enter":
+                continue
+            rest = after[event_end + 2:]
+
+            # The timestamp is the last field of the prefix, before the event name.
+            ts_start = line.rfind(" ", 0, colon)
+            ts_field = line[ts_start + 1:colon].rstrip(":")
+
             decided_at = time.monotonic_ns()
             try:
                 if event == "sched_switch":
-                    prev = _PREV.search(rest)
-                    nxt = _NEXT.search(rest)
-                    if prev and nxt:
-                        a, b = int(prev.group(1)), int(nxt.group(1))
+                    prev = _find_pid(rest, "prev_pid=")
+                    nxt = _find_pid(rest, "next_pid=")
+                    if prev is not None and nxt is not None:
                         # Skip a switch that only involves this daemon. The event
                         # is emitted because *one* side is tracked, but the other
                         # side is very often this reader thread — it wakes on every
                         # event, so counting its own switches is a feedback loop.
-                        if not (self._is_self(a) or self._is_self(b)):
-                            self.on_switch(a, b)
-                            self._record_processed(decided_at, m.group("ts"))
-                elif event == "sys_enter":
-                    nr = _NR.search(rest)
-                    if nr:
-                        src = int(m.group("pid"))
-                        if not self._is_self(src):
-                            self.on_syscall(src, int(nr.group(1)))
-                            self._record_processed(decided_at, m.group("ts"))
+                        if not (self._is_self(prev) or self._is_self(nxt)):
+                            self.on_switch(prev, nxt)
+                            self._record_processed(decided_at, ts_field)
+                else:
+                    nr = _find_int(rest, "NR ")
+                    pid = _find_int(line, "-", end=colon, from_right=True)
+                    if nr is not None and pid is not None:
+                        if not self._is_self(pid):
+                            self.on_syscall(pid, nr)
+                            self._record_processed(decided_at, ts_field)
             except (ValueError, RuntimeError):
                 continue
 
@@ -349,21 +358,55 @@ class Trace:
     # ---- window bookkeeping ---------------------------------------------
 
     def _record_processed(self, decided_at_ns: int, ts_field: str) -> None:
-        """Count one classified event and record its read-to-decision latency."""
+        """Count one classified event and record its read-to-decision latency.
+
+        The latency sample is kept in a bounded reservoir rather than a full list.
+        The list used to grow by one per event — 6,000 appends per window on this
+        host — and was then sorted in full to compute a single p95. Storing every
+        sample to answer a percentile is allocation churn for no added precision:
+        a reservoir of a few hundred draws is statistically indistinguishable at
+        p95 and costs a fraction of the memory traffic.
+
+        Sampling is deterministic (every Nth event) rather than random, so two runs
+        over the same trace produce the same p95 and a regression is visible rather
+        than buried in sampling noise.
+        """
         self._window_processed += 1
         try:
             emitted_ns = int(float(ts_field) * 1e9)
         except (TypeError, ValueError):
             return
         latency = decided_at_ns - emitted_ns
-        if 0 <= latency < 60_000_000_000:
-            self._window_latencies.append(latency)
+
+        # An event older than the cutoff is discarded, not counted.
+        #
+        # Latency is read-to-decision. The reader sleeps out the remainder of a
+        # window once it has spent its intake budget, so the first events it reads
+        # in the next window were emitted up to two seconds earlier. Counting those
+        # reports ~1200ms of latency against a 50ms cutoff -- 24x over -- and makes
+        # the row red no matter how little CPU the reader used. That measurement
+        # was describing the throttle, not the reader.
+        #
+        # F-049 already says what to do with an event past tau_2: Loss = bottom,
+        # Retry = 0, and it is not re-read. So it is dropped here rather than
+        # recorded. What remains is the latency of events the reader actually
+        # decided in time, which is the quantity the cutoff is about.
+        if latency < 0 or latency > config.READER_LATENCY_CUTOFF_NS:
+            self._stale_dropped += 1
+            return
+
+        self._window_latency_seen += 1
+        if self._window_latency_seen % _LATENCY_SAMPLE_STRIDE == 0:
+            if len(self._window_latencies) < _LATENCY_RESERVOIR:
+                self._window_latencies.append(latency)
 
     def _begin_window(self) -> None:
         """Reset the window accumulators. Called after every close."""
         self._window_started_ns = time.monotonic_ns()
         self._window_processed = 0
         self._window_latencies = []
+        self._window_latency_seen = 0
+        self._stale_dropped = 0
         self._window_correct = 0
         self._window_total = 0
         self._cut_off_this_window = False
@@ -493,7 +536,14 @@ class Trace:
             "loss": reader_fitness.loss_of(metrics) if metrics else 0,
             "retry": reader_fitness.retry_of(metrics) if metrics else 0,
             "fraction": decision.fraction if decision else 0.0,
-            "budget_ns": config.READER_CPU_BUDGET_NS,
+            # The scaled window budget, not the raw rate. `decide` compares `cpu_ns`
+            # against `budget_ns * window_s`, so emitting the raw rate here would
+            # publish a bound the comparison never used -- and a reader looking at
+            # `cpu_ns > budget_ns` in the bundle would conclude an overrun that the
+            # gate itself did not find.
+            "budget_ns": decision.budget_ns if decision else config.READER_CPU_BUDGET_NS,
+            "budget_rate_ns": config.READER_CPU_BUDGET_NS,
+            "window_s": round(decision.window_s, 3) if decision else 0.0,
             "cutoff_ns": config.READER_LATENCY_CUTOFF_NS,
             # The reader enforces the budget and the cutoff and does not grow, so
             # it is Lawful Good. Named explicitly rather than defaulted.

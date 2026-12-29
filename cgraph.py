@@ -20,6 +20,10 @@ _KERNEL_PREFIXES = (
 )
 
 
+_KERNEL_CACHE: dict[int, bool] = {}
+_KERNEL_CACHE_MAX = 4096
+
+
 def _is_kernel_thread(pid: int) -> bool:
     """Whether `pid` is a kernel thread.
 
@@ -30,13 +34,37 @@ def _is_kernel_thread(pid: int) -> bool:
     A pid that cannot be read is treated as *not* a kernel thread: the trace can
     name a task that exited microseconds earlier, and dropping real work because it
     raced an exit would be worse than recording one stale edge.
+
+    The answer is cached. This used to open `/proc/<pid>/comm` on every call, and
+    `switch()` calls it twice per context switch — so at ~13k events/second the
+    reader performed ~25k file opens per second, which is where most of its CPU
+    went. A pid's `comm` does not change while the pid is alive, so the read is
+    worth doing exactly once. The cache is bounded and cleared wholesale when it
+    fills, because a pid can be reused after exit and an unbounded table would both
+    leak and serve stale answers; dropping everything occasionally is cheap and
+    keeps the reuse window small.
     """
+    cached = _KERNEL_CACHE.get(pid)
+    if cached is not None:
+        return cached
+
     try:
         with open(f"/proc/{pid}/comm", encoding="utf-8") as handle:
             name = handle.read().strip()
+        result = name.startswith(_KERNEL_PREFIXES)
     except OSError:
-        return False
-    return name.startswith(_KERNEL_PREFIXES)
+        # A pid that cannot be read is not a kernel thread. Cache that too: an
+        # uncached miss re-opens /proc on every call, and `switch()` calls this
+        # twice per context switch, so at ~13k events/second an uncached miss cost
+        # 32us per call and dominated the reader's whole CPU budget. The entry is
+        # evicted with the rest of the cache, which is what keeps a reused pid from
+        # being wrong for long.
+        result = False
+
+    if len(_KERNEL_CACHE) >= _KERNEL_CACHE_MAX:
+        _KERNEL_CACHE.clear()
+    _KERNEL_CACHE[pid] = result
+    return result
 
 
 class Coupling:

@@ -337,6 +337,7 @@ class ExecutionPlane:
         self._tick_energy(delta)
         self._tick_thermal(delta, deadlines, graph)
         self._tick_layers(delta, deadlines)
+        self._tick_deadline(delta, deadlines, graph)
         self._tick_negotiation(delta, weights or {})
         self._tick_overhead(delta)
         self._tick_alignment(delta, weights or {})
@@ -356,6 +357,53 @@ class ExecutionPlane:
         # reports success.
         delta.reasons.update(self._reasons)
         return delta
+
+    def _tick_deadline(self, delta: BundleDelta, deadlines: dict[int, int] | None,
+                       graph) -> None:
+        """Publish the deadline state, and hand the inherited set to the siphon.
+
+        This is the link that was missing. `delta.deadline` was declared with a
+        default and never assigned, so `deadline.tasks` was always 0; the siphon
+        reads that count to decide whether there is critical work, so it reported
+        "no critical work this tick" forever, never sent a unit, and the whole
+        downstream chain -- boost, fabric growth, v-power -- had nothing to act on.
+        A reader can be perfectly lawful and the light still red because the thing
+        that moves work was never told there was any.
+
+        `_last_deadlines` is the same set the siphon consumes. It is written here,
+        where the deadlines are actually known, rather than read through
+        `getattr(self, "_last_deadlines", None)`, which silently returned None and
+        made the siphon's `units <= 0` branch unreachable-by-construction.
+        """
+        inherited: dict[int, int] = {}
+        if deadlines:
+            inherited = {int(pid): int(ns) for pid, ns in deadlines.items()
+                         if ns and int(ns) > 0}
+
+        # Inheritance tightens a partner's deadline by the hop it takes to reach it.
+        # Kept separate from the configured set so `tasks` counts what is actually
+        # being enforced, not what was configured before the walk.
+        if graph is not None and inherited:
+            try:
+                import deadline_inheritance
+                walk = deadline_inheritance.inherit(inherited, graph)
+                for pid, ns in walk.deadlines.items():
+                    inherited.setdefault(int(pid), int(ns))
+            except Exception as exc:  # noqa: BLE001 - a walk fault must not stop the tick
+                delta.reasons.setdefault(
+                    "inheritance", f"{type(exc).__name__}: {exc}")
+
+        self._last_deadlines = inherited
+
+        delta.deadline = bundle.DeadlineState(
+            t2_ns=config.T2_NS,
+            tasks=len(inherited),
+            misses=int(getattr(self, "_deadline_misses", 0) or 0),
+            worst_latency_ns=int(getattr(self, "_deadline_worst_ns", 0) or 0),
+        )
+        if not inherited:
+            delta.reasons.setdefault(
+                "deadline", "no deadline configured for any tracked pid")
 
     def _tick_thermal(self, delta: BundleDelta, deadlines: dict[int, int] | None,
                       graph) -> None:
@@ -735,6 +783,8 @@ class ExecutionPlane:
             retry=int(state.get("retry", 0) or 0),
             fraction=float(state.get("fraction", 0.0) or 0.0),
             budget_ns=int(state.get("budget_ns", 0) or 0),
+            budget_rate_ns=int(state.get("budget_rate_ns", 0) or 0),
+            window_s=float(state.get("window_s", 0.0) or 0.0),
             cutoff_ns=int(state.get("cutoff_ns", 0) or 0),
             cell=state.get("cell", "LG"),
             reason=state.get("reason", ""),
