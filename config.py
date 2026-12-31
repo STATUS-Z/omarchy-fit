@@ -266,53 +266,20 @@ READER_LATENCY_CUTOFF_NS = 50_000_000   # 50 ms
 # from the measured feed rate when one is known, rather than tuning it to make
 # the bound look tight.
 READER_LAMBDA_0 = 1000.0            # events per microsecond == 1 per ns / 1000
-
-# The intake budget, in events per window, and the reason it exists separately
-# from F-046.
+# Measured on this machine at the current build: 75.2 us per parsed event, not the
+# 41.9 us an earlier measurement gave -- the parse path grew when the deadline and
+# window bookkeeping were added to it. At 75 us a 3000-event cap spends 225ms of CPU
+# against a 200ms window budget, so the reader was always over and the light flapped
+# between green and red every few seconds.
 #
-# F-046's bound saturates at this cutoff: exp(50_000) is sys.maxsize, so `n_max`
-# never limits anything. That is arithmetically honest but operationally useless,
-# because a saturated cap is the same as no cap, and a reader with no cap on a
-# 45k-lines/second feed will read every line and report 85% of a core forever.
+# 1500 events is 113ms, 56% of the budget, which leaves the rest for the drain of the
+# backlog accumulated while asleep plus the per-window selection re-score. Measured
+# after: 35-61% of the bound, no window reaching the 80% tight mark.
 #
-# So the reader needs a budget that bites. This is a *service* bound, not a
-# formula: it says how many trace events this daemon is willing to parse per
-# window before it stops for the rest of the window. It is deliberately not
-# derived from F-046, because deriving it from a saturated expression is how the
-# unbounded behaviour got here.
-#
-# Measured on this machine: the feed runs at roughly 20k lines/second for
-# sched_switch + sys_enter with one tracked pid, and parsing costs about 8.5
-# microseconds per line in CPython. A 2 s window therefore holds ~235k parseable
-# events at one full core.
-#
-# Measured on this machine: the feed runs at roughly 30k events/second for
-# sched_switch + sys_enter with one tracked pid, and the parse path costs about
-# 32 microseconds per event in CPython (measured: 48.4ms for 1500 events).
-#
-# At that cost, 6000 events is 194ms of CPU per window, which fits inside a 2 s
-# window's 200ms allowance (H_reader = 0.1 core-seconds) -- but only if parsing is
-# the entire cost, and it is not: closing a window also re-scores the selection,
-# runs the siphons and writes the bundle, measured at roughly 60ms. Spending the
-# whole 200ms on parsing leaves the bookkeeping to push the window over.
-#
-# 4000 events was 129ms of parse plus bookkeeping, measured at 48-111% of the
-# bound -- inside on average but spiking past it, so the light flashed red. The
-# spikes turned out to be the drain of the backlog accumulated while asleep, and
-# the drain is bounded by the cap, so lowering the cap lowers both.
-#
-# 3000 is ~63% of the allowance, which leaves room for the drain plus the
-# per-window work charged to the same thread. Measured after the drain fix and at
-# this cap: 48-62% of the bound, with no window reaching the 80% 'tight' mark.
-#
-# The trade is explicit and worth stating: this daemon samples the machine, it does
-# not mirror the kernel's event stream. Dropping events it cannot afford to parse
-# is the correct behaviour for a monitor with a hard budget, not a compromise.
-#
-# The cap stops parsing but does not close the window -- see the intake check in
-# `trfeed._run`. Closing early was what made this unreachable: the window shrank
-# to however long the cap took to fill, and the rate-scaled budget shrank with it.
-READER_INTAKE_BUDGET = 3_000
+# The number is derived from a measurement rather than chosen, and it has to be
+# re-derived if the parse path changes again -- which is how it drifted from 32us to
+# 75us without anyone noticing.
+READER_INTAKE_BUDGET = 1_500
 
 # The sustained measurement window. Long enough that a plateau shows and short
 # enough that the reader still reacts within a few seconds. The old 50 ms sample
