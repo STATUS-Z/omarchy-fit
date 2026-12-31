@@ -156,6 +156,23 @@ namespace Fabric {
 		fabric_history.clear();
 	}
 
+	int rows_for(int rows) {
+		// The machine panels need their own minimums first: at 80x24 cpu(8) +
+		// proc(10) + net(6) already spends the whole screen. Asking for a fabric box
+		// on top made `validBoxSizes` reject the entire layout, and startup fell back
+		// to the machine boxes with no error -- so the box vanished on exactly the
+		// terminal size btop++ is designed for.
+		//
+		// The rule is therefore "what is left after the machine boxes", not "a share
+		// of the screen": below 30 rows there is nothing left, and the box is not
+		// requested at all rather than being requested and silently dropped.
+		if (rows < 30) return 0;
+		// 30-37 rows: four lines -- freshness, reader name, reader meter, siphon.
+		if (rows < 38) return 4;
+		// 38+: the full box with the fabric graph.
+		return std::clamp(static_cast<int>(rows * height_p / 100), min_height, rows / 3);
+	}
+
 	string draw(const Reading& r, bool force_redraw, bool data_same) {
 		if (Runner::stopping) return "";
 		if (force_redraw) redraw = true;

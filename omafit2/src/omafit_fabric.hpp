@@ -100,6 +100,17 @@ namespace Fabric {
 	extern bool shown, redraw;
 	extern std::string box;
 
+	// How many rows the box should occupy on a terminal `rows` tall.
+	//
+	// A box that demands a fixed minimum is a box that disappears on the terminal
+	// size the program is designed for: at 80x24 the machine panels need 18 rows and
+	// a 10-row fabric box does not fit, so `validBoxSizes` rejected the whole layout
+	// and startup fell back to the machine boxes with no error. This scales instead.
+	//
+	// Returns 0 when the terminal is too short to show anything useful, so the caller
+	// can leave the box out rather than draw a title with no content.
+	int rows_for(int rows);
+
 	std::string draw(const Reading& reading, bool force_redraw, bool data_same);
 
 	// The body of `draw`, separated so `draw` can guard it and report which lookup

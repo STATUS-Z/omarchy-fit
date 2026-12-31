@@ -2321,10 +2321,7 @@ namespace Draw {
 		// numbers without moving anything.
 		if (Fabric::shown) {
 			Fabric::width = Term::width;
-			Fabric::height = std::clamp(
-				static_cast<int>(std::ceil(static_cast<double>(Term::height) * Fabric::height_p / 100.0)),
-				Fabric::min_height,
-				std::max(Fabric::min_height, Term::height / 3));
+			Fabric::height = Fabric::rows_for(Term::height);
 			Fabric::x = 1;
 			Fabric::y = Term::height - Fabric::height + 1;
 			Fabric::redraw = true;

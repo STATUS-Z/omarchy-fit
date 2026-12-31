@@ -149,7 +149,15 @@ namespace Term {
 			height += Gpu::gpu_b_height_offsets[i] + 4;
 	#endif
 		if (fabric) {
-			height += Fabric::min_height;
+			// The fabric box takes the height it can get, not a fixed minimum.
+			//
+			// Demanding `min_height` unconditionally made `validBoxSizes` reject the
+			// whole `shown_boxes` string on an 80x24 terminal -- cpu(8) + proc(10) +
+			// fabric(10) is 28 rows against 24 available -- and the startup path then
+			// silently fell back to "cpu mem net proc". The box vanished with no error
+			// on exactly the terminal size btop++ is designed for.
+			const int fabric_rows = Fabric::rows_for(Term::height);
+			height += fabric_rows;
 			if (width < Fabric::min_width) width = Fabric::min_width;
 		}
 
