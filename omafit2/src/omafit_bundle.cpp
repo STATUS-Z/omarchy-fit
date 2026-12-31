@@ -1,0 +1,192 @@
+// See omafit_bundle.hpp for why this is hand-written rather than a dependency.
+
+#include "omafit_bundle.hpp"
+
+#include <cctype>
+#include <charconv>
+#include <ctime>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+
+namespace Bundle {
+
+	namespace {
+
+		// Skip whitespace.
+		size_t skip_ws(std::string_view s, size_t i) {
+			while (i < s.size() and std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+			return i;
+		}
+
+		// Given the index of an opening `{` or `[`, return the index just past its
+		// matching close. Tracks string state so a brace inside a string does not
+		// close the object early -- the bundle carries reason strings full of them.
+		std::optional<size_t> matching_close(std::string_view s, size_t open) {
+			if (open >= s.size()) return std::nullopt;
+			const char o = s[open];
+			const char c = (o == '{') ? '}' : ']';
+			int depth = 0;
+			bool in_string = false;
+			bool escaped = false;
+			for (size_t i = open; i < s.size(); ++i) {
+				const char ch = s[i];
+				if (in_string) {
+					if (escaped) escaped = false;
+					else if (ch == '\\') escaped = true;
+					else if (ch == '"') in_string = false;
+					continue;
+				}
+				if (ch == '"') { in_string = true; continue; }
+				if (ch == o) ++depth;
+				else if (ch == c) {
+					if (--depth == 0) return i + 1;
+				}
+			}
+			return std::nullopt;
+		}
+
+	} // namespace
+
+	std::optional<std::string_view> raw_value(std::string_view object, std::string_view key) {
+		if (object.empty() or key.empty()) return std::nullopt;
+
+		const std::string needle = "\"" + std::string(key) + "\"";
+		size_t pos = 0;
+		while (true) {
+			pos = object.find(needle, pos);
+			if (pos == std::string_view::npos) return std::nullopt;
+			// The key must be followed by optional space and a colon, or it is a
+			// substring of a longer key or a value rather than a key.
+			size_t i = skip_ws(object, pos + needle.size());
+			if (i < object.size() and object[i] == ':') {
+				i = skip_ws(object, i + 1);
+				if (i >= object.size()) return std::nullopt;
+
+				const char first = object[i];
+				if (first == '{' or first == '[') {
+					const auto end = matching_close(object, i);
+					if (not end) return std::nullopt;
+					return object.substr(i, *end - i);
+				}
+				if (first == '"') {
+					size_t j = i + 1;
+					bool escaped = false;
+					while (j < object.size()) {
+						const char ch = object[j];
+						if (escaped) { escaped = false; }
+						else if (ch == '\\') { escaped = true; }
+						else if (ch == '"') break;
+						++j;
+					}
+					if (j >= object.size()) return std::nullopt;
+					return object.substr(i, j + 1 - i);
+				}
+				// A bare literal: number, true, false, null.
+				size_t j = i;
+				while (j < object.size()) {
+					const char ch = object[j];
+					if (ch == ',' or ch == '}' or ch == ']' or std::isspace(static_cast<unsigned char>(ch))) break;
+					++j;
+				}
+				return object.substr(i, j - i);
+			}
+			pos += needle.size();
+		}
+	}
+
+	std::optional<std::string_view> sub_object(std::string_view json, std::string_view key) {
+		const auto v = raw_value(json, key);
+		if (not v or v->empty() or (*v)[0] != '{') return std::nullopt;
+		return v;
+	}
+
+	std::optional<double> number(std::string_view object, std::string_view key) {
+		const auto v = raw_value(object, key);
+		if (not v or v->empty()) return std::nullopt;
+		double out = 0.0;
+		const auto* begin = v->data();
+		const auto* end = begin + v->size();
+		const auto res = std::from_chars(begin, end, out);
+		if (res.ec != std::errc{} or res.ptr != end) return std::nullopt;
+		return out;
+	}
+
+	std::optional<long long> integer(std::string_view object, std::string_view key) {
+		const auto v = raw_value(object, key);
+		if (not v or v->empty()) return std::nullopt;
+		long long out = 0;
+		const auto* begin = v->data();
+		const auto* end = begin + v->size();
+		const auto res = std::from_chars(begin, end, out);
+		if (res.ec != std::errc{} or res.ptr != end) {
+			// A count may be written as `5.0`. Accept that rather than reporting the
+			// key absent, which would be a wrong statement about the daemon.
+			const auto d = number(object, key);
+			if (not d) return std::nullopt;
+			return static_cast<long long>(*d);
+		}
+		return out;
+	}
+
+	std::optional<bool> boolean(std::string_view object, std::string_view key) {
+		const auto v = raw_value(object, key);
+		if (not v) return std::nullopt;
+		if (*v == "true") return true;
+		if (*v == "false") return false;
+		return std::nullopt;
+	}
+
+	std::optional<std::string> text(std::string_view object, std::string_view key) {
+		const auto v = raw_value(object, key);
+		if (not v or v->size() < 2 or (*v)[0] != '"') return std::nullopt;
+		std::string out;
+		out.reserve(v->size());
+		bool escaped = false;
+		for (size_t i = 1; i + 1 < v->size(); ++i) {
+			const char ch = (*v)[i];
+			if (escaped) {
+				switch (ch) {
+					case 'n': out.push_back('\n'); break;
+					case 't': out.push_back('\t'); break;
+					case 'r': out.push_back('\r'); break;
+					case '"': out.push_back('"'); break;
+					case '\\': out.push_back('\\'); break;
+					case '/': out.push_back('/'); break;
+					default: out.push_back(ch); break;
+				}
+				escaped = false;
+				continue;
+			}
+			if (ch == '\\') { escaped = true; continue; }
+			out.push_back(ch);
+		}
+		return out;
+	}
+
+	std::optional<std::string> read_file(const std::string& path) {
+		std::ifstream in(path, std::ios::binary);
+		if (not in) return std::nullopt;
+		std::ostringstream ss;
+		ss << in.rdbuf();
+		if (ss.str().empty()) return std::nullopt;
+		return ss.str();
+	}
+
+	int age_seconds(std::string_view updated) {
+		if (updated.size() < 19) return -1;
+		std::tm tm{};
+		// The daemon writes `YYYY-MM-DDTHH:MM:SS` in local time.
+		std::istringstream ss{std::string(updated.substr(0, 19))};
+		ss >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
+		if (ss.fail()) return -1;
+		tm.tm_isdst = -1;
+		const std::time_t then = std::mktime(&tm);
+		if (then == static_cast<std::time_t>(-1)) return -1;
+		const std::time_t now = std::time(nullptr);
+		const double diff = std::difftime(now, then);
+		if (diff < 0) return 0;
+		return static_cast<int>(diff);
+	}
+
+} // namespace Bundle
