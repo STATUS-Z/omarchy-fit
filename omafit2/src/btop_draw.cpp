@@ -2256,6 +2256,9 @@ namespace Draw {
 		auto mem_below_net = Config::getB("mem_below_net");
 		auto proc_left = Config::getB("proc_left");
 
+		// Restored before returning; see the fabric block below.
+		int saved_height = Term::height;
+
 		Cpu::box.clear();
 
 		Mem::box.clear();
@@ -2325,6 +2328,21 @@ namespace Draw {
 			Fabric::x = 1;
 			Fabric::y = Term::height - Fabric::height + 1;
 			Fabric::redraw = true;
+
+			// Every box below derives its height from `Term::height`, so reserving rows
+			// by subtracting from individual heights left their `y` positions pointing
+			// at the bottom of the screen and the fabric box was drawn on top of three
+			// of them. Measured: cpu(1,1 120x13) mem(1,14 54x15) net(1,29 54x12)
+			// proc(55,14 66x27) fabric(1,28 120x13) -- the fabric box covering mem, net
+			// and proc.
+			//
+			// Shrinking `Term::height` for the duration of the layout is what actually
+			// moves them: every calculation below reads it, so they all lay out inside
+			// the space above the band. `saved_height` restores it before this function
+			// returns, because `Term::height` is the terminal's real height and leaving
+			// it short would compound on the next resize.
+			saved_height = Term::height;
+			Term::height -= Fabric::height;
 		}
 
 		//* Calculate and draw cpu box outlines
@@ -2353,7 +2371,6 @@ namespace Draw {
 			// reservation made after positioning changes numbers without moving
 			// anything -- which is why the fabric box was invisible for several
 			// builds while reporting a perfectly valid rectangle.
-			if (Fabric::shown) height = max(8, height - Fabric::height);
 		#endif
 			x = 1;
 			y = cpu_bottom ? Term::height - height + 1 : 1;
@@ -2469,7 +2486,6 @@ namespace Draw {
 			height = floor(static_cast<double>(Term::height) * (100 - Net::height_p * Net::shown*4 / ((Gpu::shown != 0 and Cpu::shown) + 4)) / 100) - Cpu::height - Gpu::total_height;
 		#else
 			height = floor(static_cast<double>(Term::height) * (100 - Cpu::height_p * Cpu::shown - Net::height_p * Net::shown) / 100);
-			if (Fabric::shown) height = max(6, height - Fabric::height);
 		#endif
 			x = (proc_left and Proc::shown) ? Term::width - width + 1: 1;
 			if (mem_below_net and Net::shown)
@@ -2568,7 +2584,6 @@ namespace Draw {
 			height = Term::height - Cpu::height - Gpu::total_height;
 		#else
 			height = Term::height - Cpu::height;
-			if (Fabric::shown) height = max(6, height - Fabric::height);
 		#endif
 			x = proc_left ? 1 : Term::width - width + 1;
 		#ifdef GPU_SUPPORT
@@ -2580,5 +2595,9 @@ namespace Draw {
 			box = createBox(x, y, width, height, Theme::c("proc_box"), true, "proc", "", 4);
 		}
 
+
+		// Put the real terminal height back. Everything above laid out inside the
+		// shortened height; the drawing code and the next resize need the true one.
+		Term::height = saved_height;
 	}
 }

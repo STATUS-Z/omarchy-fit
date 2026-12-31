@@ -163,14 +163,18 @@ namespace Fabric {
 		// to the machine boxes with no error -- so the box vanished on exactly the
 		// terminal size btop++ is designed for.
 		//
-		// The rule is therefore "what is left after the machine boxes", not "a share
-		// of the screen": below 30 rows there is nothing left, and the box is not
-		// requested at all rather than being requested and silently dropped.
+		// The rule is "what is left after the machine boxes", not "a share of the
+		// screen". Below 30 rows nothing is left.
 		if (rows < 30) return 0;
-		// 30-37 rows: four lines -- freshness, reader name, reader meter, siphon.
-		if (rows < 38) return 4;
-		// 38+: the full box with the fabric graph.
-		return std::clamp(static_cast<int>(rows * height_p / 100), min_height, rows / 3);
+		// 30-39 rows: seven lines, which is what the box needs to say the six things
+		// that matter -- freshness, reader name, reader meter, siphon, boost, deadline.
+		// Four lines was tried and it truncated the siphon and boost lines, so the box
+		// showed a title and a reader number and nothing else.
+		if (rows < 40) return 7;
+		// 40+: at most a quarter of the screen. The CPU box needs 40% to draw its graph
+		// at a readable height, and taking more than a quarter leaves the left third of
+		// the screen blank because the graph has nowhere to go.
+		return std::clamp(rows / 4, 7, 12);
 	}
 
 	string draw(const Reading& r, bool force_redraw, bool data_same) {
@@ -299,8 +303,12 @@ namespace Fabric {
 
 		// -- the model's own history, drawn as a graph so a trend is visible rather
 		// than inferred from a number that changes between glances.
+		// The graph is the first thing to go when the box is short. It is the least
+		// load-bearing part: a trend is nice, but the six facts above it are what the
+		// box exists to state, and at seven rows the graph would take the row the
+		// deadline line needs.
 		const int graph_rows = (y + height - 1) - row - 1;
-		if (graph_rows >= 2 and fabric_history.size() >= 2) {
+		if (graph_rows >= 3 and fabric_history.size() >= 2) {
 			// Scaled by the series' own range so a fabric that grows from 5.5 to 8.2
 			// shows the growth instead of a flat line at the top of a 0-10 axis.
 			std::deque<long long> scaled;
