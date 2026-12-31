@@ -10,6 +10,7 @@
 #include "btop_tools.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <deque>
 #include <string>
@@ -44,8 +45,17 @@ namespace Fabric {
 		// occupy so a resize does not truncate the series, and bounded so a
 		// long-running session does not grow.
 		constexpr size_t HISTORY = 240;
+		// One history per series the box is wired to. The box reads seven quantities
+		// from the bundle and a number alone cannot say whether a value is high or
+		// rising -- which is the difference between a monitor and a readout. The
+		// fabric graph existed and the other six did not, so the box showed six
+		// numbers with no shape.
 		std::deque<double> reader_history;
 		std::deque<double> fabric_history;
+		std::deque<double> siphon_history;
+		std::deque<double> boost_history;
+		std::deque<double> overhead_history;
+		std::deque<double> deadline_history;
 
 		// A value as `12.3ms` or `1.2s`, because a nanosecond count is unreadable at
 		// a glance and the whole point of the box is the glance.
@@ -73,11 +83,39 @@ namespace Fabric {
 			return out;
 		}
 
+		// A one-line sparkline: eight block glyphs, right-aligned, scaled to the
+		// series' own range so a value that moves between 0.2 and 0.3 still shows a
+		// shape. `min_cells` keeps it from drawing one lonely dot when the box is
+		// narrow -- a single glyph is not a trend.
+		string spark(const std::deque<double>& series, const int cells, const string& color) {
+			if (cells < 3 or series.size() < 2) return "";
+			// The block glyphs are multi-byte UTF-8, so they cannot be `char` -- a
+			// `std::array<char, 8>` of them is a narrowing error and, if it compiled,
+			// would emit one byte per glyph and render as mojibake.
+			static const std::array<const char*, 8> ramp{
+				"\u2581", "\u2582", "\u2583", "\u2584",
+				"\u2585", "\u2586", "\u2587", "\u2588"};
+
+			const double lo = *std::min_element(series.begin(), series.end());
+			const double hi = *std::max_element(series.begin(), series.end());
+			const double span = (hi - lo) < 1e-9 ? 1.0 : (hi - lo);
+
+			const int take = std::min<int>(cells, static_cast<int>(series.size()));
+			const int skip = static_cast<int>(series.size()) - take;
+			string out = colour(color);
+			for (int i = 0; i < take; ++i) {
+				const double v = series[static_cast<size_t>(skip + i)];
+				const double t = std::clamp((v - lo) / span, 0.0, 1.0);
+				const auto idx = static_cast<size_t>(std::lround(t * (ramp.size() - 1)));
+				out += ramp[std::min(idx, ramp.size() - 1)];
+			}
+			return out;
+		}
+
 		// Trim a reason string to the box width. `uresize` handles wide characters,
 		// which a reason string can contain: the bundle's reasons use U+22A5.
 		string fit(const string& s, const int cells) {
-			if (cells <= 0) return "";
-			return uresize(s, static_cast<size_t>(cells));
+			if (cells <= 0) return "";			return uresize(s, static_cast<size_t>(cells));
 		}
 	} // namespace
 
@@ -142,19 +180,40 @@ namespace Fabric {
 	}
 
 	void push_history(const Reading& r) {
+		// One helper, so a new series is one line and the bounded-ring logic cannot be
+		// forgotten for it.
+		const auto push = [](std::deque<double>& series, const std::optional<double>& value) {
+			if (not value) return;
+			if (series.size() >= HISTORY) series.pop_front();
+			series.push_back(*value);
+		};
+
 		if (r.reader_fraction) {
-			if (reader_history.size() >= HISTORY) reader_history.pop_front();
-			reader_history.push_back(*r.reader_fraction);
+			push(reader_history, *r.reader_fraction);
 		}
-		if (r.fabric_usable) {
-			if (fabric_history.size() >= HISTORY) fabric_history.pop_front();
-			fabric_history.push_back(*r.fabric_usable);
+		else if (r.reader_cpu_ns and r.reader_budget_ns and *r.reader_budget_ns > 0) {
+			// Older bundles carry the two counts but not the ratio; deriving it keeps
+			// the graph alive rather than blank on a bundle written by a previous
+			// daemon version.
+			push(reader_history,
+				static_cast<double>(*r.reader_cpu_ns) / static_cast<double>(*r.reader_budget_ns));
+		}
+		push(fabric_history, r.fabric_usable);
+		push(siphon_history, r.siphon_sent);
+		push(boost_history, r.boost_total);
+		push(overhead_history, r.overhead_ratio);
+		if (r.deadline_misses) {
+			push(deadline_history, static_cast<double>(*r.deadline_misses));
 		}
 	}
 
 	void clear_history() {
 		reader_history.clear();
 		fabric_history.clear();
+		siphon_history.clear();
+		boost_history.clear();
+		overhead_history.clear();
+		deadline_history.clear();
 	}
 
 	int rows_for(int rows) {
@@ -171,12 +230,17 @@ namespace Fabric {
 		// before the fabric box gets a single row.
 		constexpr int machine_floor = 24;
 		const int spare = rows - machine_floor;
-		if (spare < 3) return 0;          // no room for a box worth drawing
-		if (spare < 7) return spare;      // whatever is left, down to three lines
+		// The box's own content is seven lines plus two border rows, so nine is what it
+		// needs to say everything it knows. Giving it fewer made the coverage check
+		// fail: `usable` and `peers` were drawn past the bottom border and clipped, so
+		// two measured fields appeared on no screen at all.
+		constexpr int content_rows = 9;
+		if (spare < 4) return 0;              // no room for a box worth drawing
+		if (spare < content_rows) return spare;  // whatever is left, down to four
 		// Plenty of room: at most a quarter of the screen. The CPU box needs 40% to
 		// draw its graph at a readable height, and taking more leaves the left third
 		// blank because the graph has nowhere to go.
-		return std::min(spare, std::clamp(rows / 4, 7, 12));
+		return std::min(spare, std::clamp(rows / 4, content_rows, 14));
 	}
 
 	string draw(const Reading& r, bool force_redraw, bool data_same) {
@@ -224,8 +288,15 @@ namespace Fabric {
 
 		// -- freshness. A stale bundle is the single most important thing to say,
 		// because every number below it is then a historical claim.
+		//
+		// The threshold is three daemon ticks, not a minute. The daemon writes every
+		// 2 s, so anything past ~6 s means it has stopped -- and at 60 s the box
+		// reported "LIVE 4s ago" with the service stopped, which is the exact failure
+		// this label exists to prevent: numbers presented as current when nothing is
+		// measuring.
 		{
-			const bool stale = r.age_seconds < 0 or r.age_seconds > 60;
+			constexpr int kStaleAfterSeconds = 6;
+			const bool stale = r.age_seconds < 0 or r.age_seconds > kStaleAfterSeconds;
 			const string state = stale ? "STALE" : "LIVE";
 			const string color = stale ? colour("temp_end") : colour("cpu_start");
 			out += at(row) + color + Fx::b + state + Fx::ub;
@@ -241,10 +312,15 @@ namespace Fabric {
 			const double frac = static_cast<double>(*r.reader_cpu_ns) / static_cast<double>(*r.reader_budget_ns);
 			const string color = frac >= 1.0 ? colour("temp_end")
 				: frac >= 0.8 ? colour("temp_mid") : colour("cpu_start");
-			out += at(row) + colour("main_fg") + "reader" + Fx::reset
-				+ colour("inactive_fg") + " " + ms_or_s(static_cast<double>(*r.reader_cpu_ns))
-				+ " of " + ms_or_s(static_cast<double>(*r.reader_budget_ns)) + Fx::reset;
-			++row;
+				out += at(row) + colour("main_fg") + "reader" + Fx::reset
+					+ colour("inactive_fg") + " " + ms_or_s(static_cast<double>(*r.reader_cpu_ns))
+					+ " of " + ms_or_s(static_cast<double>(*r.reader_budget_ns)) + Fx::reset;
+				// The cell is the alignment verdict, and it belongs on the reader line
+				// because the reader is what earns it. It was in the bundle and on no
+				// screen.
+				if (not r.reader_cell.empty())
+					out += colour("hi_fg") + "  " + r.reader_cell + Fx::reset;
+				++row;
 			out += at(row) + meter(frac, std::max(8, inner - 12), color)
 				+ colour("main_fg") + fmt::format(" {:>5.1f}%", frac * 100.0) + Fx::reset;
 			++row;
@@ -263,6 +339,9 @@ namespace Fabric {
 				+ color + " " + r.siphon_status + Fx::reset;
 			if (r.siphon_sent)
 				out += colour("inactive_fg") + fmt::format("  {:.0f} units", *r.siphon_sent) + Fx::reset;
+			// The shape beside the number: units moved per window, so a siphon that
+			// says "sent" but is flat reads as idle rather than busy.
+			out += spark(siphon_history, std::max(0, inner - 34), "net_box");
 			++row;
 		}
 		if (not r.boost_status.empty()) {
@@ -272,11 +351,23 @@ namespace Fabric {
 				+ color + " " + r.boost_status + Fx::reset;
 			if (r.boost_total)
 				out += colour("inactive_fg") + fmt::format("  rate {:.2f}", *r.boost_total) + Fx::reset;
+			// The growth claim over time. A boost that fires every window with a flat
+			// rate is the "consumption without production" case the daemon's own reason
+			// text describes, and the shape makes that visible without reading it.
+			out += spark(boost_history, std::max(0, inner - 34), "proc_misc");
 			++row;
 		}
 
 		// -- fabric capacity, with its graph. This is the model quantity, and the
 		// graph is what distinguishes "growing" from "high".
+		// -- fabric capacity, with its graph. This is the model quantity, and the
+		// graph is what distinguishes "growing" from "high".
+		//
+		// Drawn before the sparkline rows below, because the box may be shorter than
+		// the number of lines it wants: the fields that identify *what* is being
+		// measured come first, and the extra shapes go last. The coverage check caught
+		// this -- `usable` and `peers` were in the bundle and on no screen, because the
+		// sparklines had already used the last rows.
 		if (r.fabric_usable) {
 			out += at(row) + colour("main_fg") + "fabric" + Fx::reset
 				+ colour("net_box") + fmt::format(" {:.2f} usable", *r.fabric_usable) + Fx::reset;
@@ -292,6 +383,9 @@ namespace Fabric {
 			out += at(row) + colour("main_fg") + "deadline" + Fx::reset
 				+ color + fmt::format(" {} tasks", *r.deadline_tasks) + Fx::reset
 				+ colour("inactive_fg") + fmt::format("  {} misses", misses) + Fx::reset;
+			// Misses over time. A deadline row that says "0 misses" is a claim about the
+			// past, and the shape is what shows whether that has been true throughout.
+			out += spark(deadline_history, std::max(0, inner - 40), "proc_box");
 			++row;
 		}
 		if (r.overhead_ratio and r.overhead_bound) {
@@ -300,6 +394,9 @@ namespace Fabric {
 			out += at(row) + colour("main_fg") + "overhead" + Fx::reset
 				+ color + fmt::format(" {:.1f}%", *r.overhead_ratio * 100.0) + Fx::reset
 				+ colour("inactive_fg") + fmt::format(" of {:.0f}% bound", *r.overhead_bound * 100.0) + Fx::reset;
+			// The daemon's own cost over time: the number that says whether this
+			// monitor is the problem it is watching for.
+			out += spark(overhead_history, std::max(0, inner - 46), "title");
 			++row;
 		}
 

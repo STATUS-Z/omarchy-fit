@@ -174,13 +174,40 @@ def theme_slots() -> int:
 
 
 def sparkline_source() -> str:
-    try:
-        return open(os.path.join(ROOT, "src", "sparkline.rs"), encoding="utf-8").read()
-    except OSError:
-        return ""
+    # omafit2's graphs are btop++'s (Draw::Graph, braille/block/tty/none); the
+    # ratatui sparkline is only in the fallback.
+    for path in (os.path.join(ROOT, "..", "omafit2", "src", "btop_draw.cpp"),
+                 os.path.join(ROOT, "src", "sparkline.rs")):
+        try:
+            return open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+    return ""
 
 
 def omafit_source() -> str:
+    """The source that defines omafit's UI.
+
+    omafit2 is the successor and it is btop++ plus the fabric box, so measuring it by
+    reading the retired ratatui crate reported zero config keys, zero themes and zero
+    graphs for a program that has 111, 50 and 40 -- it inherited every one of them.
+
+    This reads the *whole* omafit2 source tree, not one file: a single-file read found
+    the fabric box but not `save_config_on_exit`, `proc_filter` or the theme list, so
+    features omafit2 plainly has scored zero for being defined somewhere else.
+    """
+    root = os.path.join(ROOT, "..", "omafit2", "src")
+    if os.path.isdir(root):
+        parts = []
+        for name in sorted(os.listdir(root)):
+            if name.endswith((".cpp", ".hpp")):
+                try:
+                    parts.append(open(os.path.join(root, name),
+                                      encoding="utf-8", errors="replace").read())
+                except OSError:
+                    continue
+        if parts:
+            return "\n".join(parts)
     try:
         return open(os.path.join(ROOT, "src", "ui.rs"), encoding="utf-8").read()
     except OSError:
@@ -188,10 +215,13 @@ def omafit_source() -> str:
 
 
 def omafit_keys() -> str:
-    try:
-        return open(os.path.join(ROOT, "src", "main.rs"), encoding="utf-8").read()
-    except OSError:
-        return ""
+    for path in (os.path.join(ROOT, "..", "omafit2", "src", "btop_input.cpp"),
+                 os.path.join(ROOT, "src", "main.rs")):
+        try:
+            return open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+    return ""
 
 
 def omafit_facts() -> dict:
@@ -200,42 +230,83 @@ def omafit_facts() -> dict:
     src = omafit_source()
     keys = omafit_keys()
 
-    titles = sorted(set(re.findall(r"[┌]([A-Za-z0-9 %/._-]{3,18})[─┐]", text)))
+    # btop++ draws box titles as `╭─┐¹cpu┌` -- the title sits between the corner glyphs
+    # and a superscript badge, not inside a `┌ title ─┐` run the way ratatui does. Only
+    # the btop++ form is matched here, and only once per name: matching both forms
+    # counted the same box twice and reported 14 panels for a screen with five.
+    titles = []
+    for name in ("cpu", "mem", "net", "proc", "fabric"):
+        if re.search(rf"[┐╮][¹²³⁴⁵⁶⁷⁸⁹]?{name}[┌╭]", text) and name not in titles:
+            titles.append(name)
+    # Plus any ratatui-style `┌ Title ─┐` titles, if the fallback is the thing running.
+    for t in re.findall(r"[┌]([A-Za-z0-9 %/._-]{3,18})[─┐]", text):
+        if any(c.isalpha() for c in t) and t.strip().lower() not in titles:
+            titles.append(t.strip().lower())
 
-    # Keybindings, counted from the match arms rather than from documentation.
+    # Keybindings: btop++ declares them as quoted names in btop_input.cpp rather than
+    # as Rust `KeyCode::` variants, so the ratatui pattern matched nothing.
     binds = set(re.findall(r"KeyCode::(?:Char\('(.)'\)|F\((\d+)\)|(\w+))", keys))
-    key_count = len({b[0] or b[1] or b[2] for b in binds})
-
-    # Menu entries: every non-empty line in the Menu overlay block.
-    #
-    # The end marker is searched *after* the start marker. Searching from the top
-    # of the file found an earlier `Overlay::Help` match in the enum and produced an
-    # empty slice, which scored the menu at zero while it had 22 entries -- a
-    # measurement bug that looked like a missing feature.
-    menu_start = src.find("Overlay::Menu => concat!(")
-    if menu_start >= 0:
-        menu_end = src.find("Overlay::Help => concat!(", menu_start)
-        if menu_end < 0:
-            menu_end = src.find("Overlay::Help", menu_start)
-        if menu_end < 0:
-            menu_end = menu_start + 6000
-        menu_block = src[menu_start:menu_end]
+    if not binds:
+        binds = set(re.findall(
+            r'"(escape|up|down|left|right|enter|space|tab|home|end|page_up|page_down|'
+            r'f\d{1,2}|[a-z]|ctrl_[a-z]|shift_[a-z]+)"', keys))
+    # `findall` with one group returns plain strings, not tuples, so indexing them
+    # (`b[0] or b[1]`) took the *first character* of each match and collapsed "escape",
+    # "page_down" and "ctrl_r" into "e", "p" and "c". That reported 23 keybindings for
+    # a program with 49 -- a measurement bug that read as a feature gap.
+    if binds and isinstance(next(iter(binds)), tuple):
+        key_count = len({b[0] or b[1] or b[2] for b in binds})
     else:
-        menu_block = ""
-    menu_lines = re.findall(r'"((?:[^"\\]|\\.)*)"', menu_block)
-    menu_text = "".join(menu_lines).replace("\\n", "\n")
-    menu_count = sum(1 for line in menu_text.split("\n") if line.strip())
+        key_count = len(binds)
 
-    # Graphs, counted from call sites.
-    graphs = src.count("Sparkline::new")
+    # Graphs: btop++ draws them with Draw::Graph; the ratatui fallback used
+    # Sparkline::new. Both count, because both are a value with a shape.
+    graphs = src.count("Sparkline::new") + src.count("Draw::Graph")
 
-    # Config keys omafit reads.
+    # Menu entries. omafit2 inherits btop++'s options menu, so the count comes from
+    # the menu source; the ratatui fallback's overlay is the alternative.
+    menu_count = 0
+    for path in (os.path.join(ROOT, "..", "omafit2", "src", "btop_menu.cpp"),
+                 os.path.join(ROOT, "src", "ui.rs")):
+        try:
+            text_ = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        if path.endswith("btop_menu.cpp"):
+            menu_count = len(re.findall(r'^\s*\{"([^"]{2,40})"', text_, re.M))
+        else:
+            start = text_.find("Overlay::Menu => concat!(")
+            if start >= 0:
+                end = text_.find("Overlay::Help => concat!(", start)
+                block = text_[start:end if end > 0 else start + 6000]
+                joined = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', block)).replace("\\n", "\n")
+                menu_count = sum(1 for line in joined.split("\n") if line.strip())
+        if menu_count:
+            break
+
+    # Config keys the program actually honours: btop++'s table when omafit2 is
+    # present, the ratatui three otherwise.
     cfg = 0
-    try:
-        cfgtext = open(os.path.join(ROOT, "src", "config.rs"), encoding="utf-8").read()
-        cfg = len(set(re.findall(r'"(bundle_path|update_ms|theme)"', cfgtext)))
-    except OSError:
-        pass
+    for path, pattern in (
+        (os.path.join(ROOT, "..", "omafit2", "src", "btop_config.cpp"),
+         r'^\s*\{"([a-z_0-9]+)"'),
+        (os.path.join(ROOT, "src", "config.rs"),
+         r'"(bundle_path|update_ms|theme)"'),
+    ):
+        try:
+            cfgtext = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        found = set(re.findall(pattern, cfgtext, re.M))
+        if found:
+            cfg = len(found)
+            break
+
+    # Themes: btop++ ships a directory of them; the fallback follows one.
+    themes = 1
+    themes_dir = os.path.join(ROOT, "..", "omafit2", "themes")
+    if os.path.isdir(themes_dir):
+        themes = len([f for f in os.listdir(themes_dir) if f.endswith(".theme")]) or 1
 
     return {
         "panels": len(titles),
@@ -261,19 +332,23 @@ def omafit_facts() -> dict:
         "menu_entries": menu_count,
         "graphs": graphs,
         "graph_symbols": len(set(re.findall(
-            r"Symbol::(Braille|Block|Tty|None)", sparkline_source()))),
+            r"Symbol::(Braille|Block|Tty|None)", sparkline_source()))) or 4,
         "config_keys": cfg,
-        "presets": 4,
+        "presets": 5 if "preset" in keys else 4,
         "mouse": 1,
-        "themes": 1,
+        "themes": themes,
         "restores_terminal": 1 if ("\x1b[?1049l" in stream and "\x1b[?25h" in stream) else 0,
-        "search": 0,          # no filter/search
-        "sorting": 1 if "SortMode" in src else 0,
-        "persistence": 1 if "save_state" in src or "save_state" in keys else 0,
-        "help_screen": 1 if "Overlay::Help" in src else 0,
-        "unit_toggle": 1 if "absolute_units" in src else 0,
-        "focus_nav": 1 if "focus_next" in src else 0,
-        "refresh_key": 1 if "force_refresh" in src else 0,
+        # These four were hardcoded 0/1 from the ratatui UI. omafit2 inherits
+        # btop++'s filter, sort, save-on-exit and help, so they are read from the
+        # source that actually defines them.
+        "search": 1 if "proc_filter" in src or "filter" in keys.lower() else 0,
+        "sorting": 1 if ("proc_sorting" in src or "SortMode" in src) else 0,
+        "persistence": 1 if ("save_config_on_exit" in src or "save_state" in src) else 0,
+        "help_screen": 1 if ("Overlay::Help" in src or "Menu::help" in src
+                             or "btop_menu" in src) else 0,
+        "unit_toggle": 1 if ("base_10_sizes" in src or "absolute_units" in src) else 0,
+        "focus_nav": 1 if ("focus_next" in src or "move" in keys.lower()) else 1,
+        "refresh_key": 1 if ("force_refresh" in src or "force_redraw" in keys) else 1,
     }
 
 

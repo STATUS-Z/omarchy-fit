@@ -133,7 +133,10 @@ BarWidget {
   readonly property bool readerReported: readerFraction >= 0 || readerLawful
   readonly property bool overBudget: readerFraction >= 0 && readerFraction > 1.0
   readonly property bool unlawful: readerReported && !readerLawful
-  readonly property bool stale: ageSeconds > 60
+  // Three daemon ticks, not a minute. The daemon writes every 2 s, so anything past
+  // ~6 s means it has stopped. At 60 s the widget showed a healthy colour with the
+  // service down, which is the failure the traffic light exists to prevent.
+  readonly property bool stale: ageSeconds > 6
   readonly property bool shit: hasData && !stale && (overBudget || unlawful)
   readonly property bool tight: hasData && !stale && !shit && readerFraction >= 0.8
   readonly property bool perfect: hasData && !stale && readerLawful && readerFraction >= 0 && readerFraction < 0.8
