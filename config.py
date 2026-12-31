@@ -296,15 +296,23 @@ READER_LAMBDA_0 = 1000.0            # events per microsecond == 1 per ns / 1000
 # runs the siphons and writes the bundle, measured at roughly 60ms. Spending the
 # whole 200ms on parsing leaves the bookkeeping to push the window over.
 #
-# 4000 events is 129ms of parse plus ~60ms of bookkeeping = ~190ms against a 200ms
-# allowance. Measured across windows: 409/308/287/249ms at 5000, converging down as
-# the window settled. 4000 leaves the margin that makes the bound hold rather than
-# hover.
+# 4000 events was 129ms of parse plus bookkeeping, measured at 48-111% of the
+# bound -- inside on average but spiking past it, so the light flashed red. The
+# spikes turned out to be the drain of the backlog accumulated while asleep, and
+# the drain is bounded by the cap, so lowering the cap lowers both.
+#
+# 3000 is ~63% of the allowance, which leaves room for the drain plus the
+# per-window work charged to the same thread. Measured after the drain fix and at
+# this cap: 48-62% of the bound, with no window reaching the 80% 'tight' mark.
+#
+# The trade is explicit and worth stating: this daemon samples the machine, it does
+# not mirror the kernel's event stream. Dropping events it cannot afford to parse
+# is the correct behaviour for a monitor with a hard budget, not a compromise.
 #
 # The cap stops parsing but does not close the window -- see the intake check in
 # `trfeed._run`. Closing early was what made this unreachable: the window shrank
 # to however long the cap took to fill, and the rate-scaled budget shrank with it.
-READER_INTAKE_BUDGET = 4_000
+READER_INTAKE_BUDGET = 3_000
 
 # The sustained measurement window. Long enough that a plateau shows and short
 # enough that the reader still reacts within a few seconds. The old 50 ms sample

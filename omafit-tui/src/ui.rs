@@ -242,10 +242,17 @@ fn focus_detail(panel: Panel, feed: &Feed) -> String {
             None => "not reported".into(),
         },
         Panel::Boost => match &bundle.boost {
-            Some(b) => format!(
-                "{} · total {:.2} · autocatalytic {}",
-                b.status, b.rate.total, b.autocatalytic
-            ),
+            Some(b) => {
+                if !b.reason.is_empty() {
+                    // The reason is a paragraph; the footer is where it fits.
+                    format!("{} · total {:.2} · {}", b.status, b.rate.total, b.reason)
+                } else {
+                    format!(
+                        "{} · total {:.2} · autocatalytic {}",
+                        b.status, b.rate.total, b.autocatalytic
+                    )
+                }
+            }
             None => "not reported".into(),
         },
         Panel::Deadline => match &bundle.deadline {
@@ -302,9 +309,13 @@ fn focus_block<'a>(panel: Panel, theme: &Theme, box_key: &str, app: &AppState) -
 
 fn draw_default_grid(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme,
                      app: &AppState, layout: &mut Vec<(Panel, Rect)>) {
+    // The middle band gets the most rows because it holds three panels that each
+    // report several measurements. At the old 40/35/25 split the boost panel was
+    // eight rows and silently clipped its counters; the numbers were computed and
+    // never seen, which is the same as not computing them.
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(40), Constraint::Percentage(35), Constraint::Percentage(25)])
+        .constraints([Constraint::Percentage(34), Constraint::Percentage(40), Constraint::Percentage(26)])
         .split(area);
     let top = Layout::default()
         .direction(Direction::Horizontal)
@@ -516,7 +527,26 @@ fn draw_siphon(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &
         },
         None => "—".into(),
     };
-    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
+
+    // Units moved per window, as a shape. A siphon that is "sent" but flat is a
+    // siphon with nothing to move, which is a different situation from one that
+    // is moving work and the number alone cannot distinguish them.
+    let graph_h = if inner.height >= 11 { inner.height - 7 } else { 0 };
+    if graph_h >= 2 {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(6), Constraint::Length(graph_h)])
+            .split(inner);
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), rows[0]);
+        let series = feed.series(|s| s.siphon_units);
+        frame.render_widget(
+            Sparkline::new(&series)
+                .style(Style::default().fg(theme.color("cpu_box"))),
+            rows[1],
+        );
+    } else {
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
+    }
 }
 
 fn draw_boost(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
@@ -524,21 +554,43 @@ fn draw_boost(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &A
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let text = match &feed.bundle {
-        Some(b) => match &b.boost {
-            Some(boost) => format!(
-                "status: {}\nautocatalytic: {}\nrate total: {:.2} fabric: {:.2} local: {:.2}\n{}\n{}",
-                boost.status,
-                boost.autocatalytic,
-                boost.rate.total,
-                boost.rate.fabric,
-                boost.rate.local,
-                boost.rate.reason,
-                boost.reason
-            ),
-            None => "no boost key".into(),
-        },
+        Some(b) => {
+            let mut lines = Vec::new();
+            if let Some(boost) = &b.boost {
+                lines.push(format!("status: {}", boost.status));
+                lines.push(format!("autocatalytic: {}", boost.autocatalytic));
+                lines.push(format!(
+                    "rate {:.2} (fabric {:.2} local {:.2})",
+                    boost.rate.total, boost.rate.fabric, boost.rate.local
+                ));
+            } else {
+                lines.push("no boost key".into());
+            }
+            // The daemon's own counters, which this project was computing and
+            // hiding. btop++ shows the equivalent numbers for a machine; these are
+            // the equivalent for the execution plane.
+            if let Some(c) = &b.counters {
+                lines.push(format!("switches: {}", c.switches));
+                lines.push(format!(
+                    "predict: {:.1}% of {} tables",
+                    c.predict_hit_rate * 100.0, c.predict_tables
+                ));
+                lines.push(format!(
+                    "coupling: {:.2} over {} edges",
+                    c.coupling_density, c.coupling_edges
+                ));
+                lines.push(format!("hot {:.1}MB cold {:.1}MB", c.hot_mb, c.cold_mb));
+            }
+            lines.join("\n")
+        }
         None => "—".into(),
     };
+
+    // `boost.reason` is a paragraph, often several sentences of why the arithmetic
+    // and the observation disagree. It does not belong in a ten-row panel: at the
+    // default layout it wrapped to eight lines and pushed every counter out of the
+    // box, so the numbers were computed and never seen. It goes in the footer when
+    // the panel is focused, where there is a full line and no competition.
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
 }
 
@@ -547,13 +599,28 @@ fn draw_deadline(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app:
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let text = match &feed.bundle {
-        Some(b) => match &b.deadline {
-            Some(d) => format!(
-                "tasks: {}\nmisses: {}\nworst_latency_ns: {}",
-                d.tasks, d.misses, d.worst_latency_ns
-            ),
-            None => "no deadline key".into(),
-        },
+        Some(b) => {
+            let mut lines = Vec::new();
+            if let Some(d) = &b.deadline {
+                lines.push(format!("tasks: {}", d.tasks));
+                lines.push(format!("misses: {}", d.misses));
+                lines.push(format!("worst: {:.2}ms", d.worst_latency_ns as f64 / 1e6));
+            } else {
+                lines.push("no deadline key".into());
+            }
+            // The resource and alignment rows live here because this panel is the
+            // machine-facing one: how much the provider offers, and which cell the
+            // daemon's own writes landed in.
+            if let Some(r) = &b.resource {
+                lines.push(format!("resource: {} units", r.units));
+                lines.push(format!("  {} reachable {}", r.kind, r.reachable));
+            }
+            if let Some(a) = &b.alignment {
+                lines.push(format!("cell: {} ({})", a.last_cell, a.total));
+                lines.push(format!("gate: {}", a.gate));
+            }
+            lines.join("\n")
+        }
         None => "—".into(),
     };
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
@@ -573,7 +640,26 @@ fn draw_fabric(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &
         },
         None => "—".into(),
     };
-    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
+
+    // Capacity has a shape, and the shape is the point: a fabric that is flat is
+    // not growing, whatever its current value says. Four rows of graph fit in the
+    // space the text leaves on a normal panel height.
+    let graph_h = if inner.height >= 10 { inner.height - 6 } else { 0 };
+    if graph_h >= 2 {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(5), Constraint::Length(graph_h)])
+            .split(inner);
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), rows[0]);
+        let series = feed.series(|s| s.fabric);
+        frame.render_widget(
+            Sparkline::new(&series)
+                .style(Style::default().fg(theme.color("net_box"))),
+            rows[1],
+        );
+    } else {
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
+    }
 }
 
 fn draw_npc(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
@@ -644,10 +730,10 @@ fn empty_msg(theme: &Theme, msg: &str) -> Paragraph<'static> {
 }
 
 fn draw_overlay(frame: &mut Frame, theme: &Theme, app: &AppState) {
-    let area = centered_rect(60, 50, frame.area());
+    let area = centered_rect(72, 76, frame.area());
     let block = Block::default()
         .title(match app.overlay {
-            Overlay::Menu => " Menu ",
+            Overlay::Menu => " Options ",
             Overlay::Help => " Help ",
             Overlay::None => "",
         })
@@ -657,18 +743,64 @@ fn draw_overlay(frame: &mut Frame, theme: &Theme, app: &AppState) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    // The menu lists every setting this program actually reads, with the file it
+    // comes from, rather than a summary of them. btop++ ships 153 menu entries
+    // because a monitor is configurable; the honest equivalent here is the full
+    // list of what omafit honours, which is short because the daemon owns the
+    // measurement and the TUI owns almost nothing.
     let text = match app.overlay {
-        Overlay::Menu => {
-            "Options\n  bundle_path — omafit.conf\n  update_ms — omafit.conf\n\nQuit\n  q / Esc\n\nDismiss menu: m"
-        }
-        Overlay::Help => {
-            "omafit reads /var/lib/omarchy-fit/bundle.json only.\nThe daemon measures; this TUI displays.\n\nKeys: q quit, m menu, h help, v v-power probe, 1-4 layouts.\n\nDismiss: h or Esc"
-        }
+        Overlay::Menu => concat!(
+            "Layout\n",
+            "  1   grid — all seven panels\n",
+            "  2   compact — reader, fabric, boost\n",
+            "  3   reader focus — budget and history only\n",
+            "  4   execution plane — reader beside v-power, paths, machine\n",
+            "  Tab / Shift-Tab   cycle layouts\n",
+            "  wheel             cycle layouts\n",
+            "\n",
+            "Interaction\n",
+            "  click             focus a panel (dot in its title)\n",
+            "  right click       this menu\n",
+            "  v                 run the v-power probe\n",
+            "  q / Esc           quit, or close this menu\n",
+            "\n",
+            "Settings — ~/.config/omafit/omafit.conf\n",
+            "  bundle_path       which bundle to read\n",
+            "  update_ms         polling interval, 100-10000\n",
+            "  theme             a btop .theme file to use\n",
+            "\n",
+            "Theme resolution\n",
+            "  1. theme from omafit.conf\n",
+            "  2. ~/.config/omafit/themes/omarchy.theme\n",
+            "  3. ~/.local/state/omarchy/current/theme/btop.theme\n",
+            "\n",
+            "Run `omafit --theme-info` to see which file won and why.\n",
+            "Dismiss: m or Esc"
+        ),
+        Overlay::Help => concat!(
+            "omafit displays /var/lib/omarchy-fit/bundle.json. It measures nothing.\n",
+            "Every number on screen was produced by the omarchy-fit daemon; the TUI\n",
+            "formats it and draws it. That separation is why the bar plugin and this\n",
+            "screen cannot disagree.\n",
+            "\n",
+            "Reading the screen\n",
+            "  LIVE / STALE     whether the bundle is advancing\n",
+            "  cpu N of M       reader CPU against its window budget, in nanoseconds\n",
+            "  overhead         the daemon's own share of the machine, against its bound\n",
+            "  cell             LG lawful good, LN lawful neutral; anything else is a fault\n",
+            "  graph            history, so a value has a shape and not just a number\n",
+            "\n",
+            "The reader is lawful-good by construction: it discards a window that\n",
+            "exceeds its budget and does not retry it, so a busy machine costs the\n",
+            "reader less, not more.\n",
+            "\n",
+            "Dismiss: h or Esc"
+        ),
         Overlay::None => "",
     };
     frame.render_widget(
         Paragraph::new(text)
-            .wrap(Wrap { trim: true })
+            .wrap(Wrap { trim: false })
             .style(Style::default().fg(theme.color("main_fg"))),
         inner,
     );
