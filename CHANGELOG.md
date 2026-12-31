@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.20.0 — omafit 2.0, and the chain that was starved
+
+omafit 2.0 is btop++ with the execution plane added. The from-scratch ratatui UI
+stays as the fallback.
+
+### Added
+
+- **`omafit2/`** — btop++ 1.4.8 (Apache-2.0, commit `90b0b43`) with two new files.
+  `omafit_bundle.cpp` reads the bundle without a JSON dependency, and every accessor
+  returns `std::optional` so an absent measurement cannot be mistaken for a zero.
+  `omafit_fabric.cpp` draws the execution-plane box in btop++'s own conventions:
+  reader budget with a meter, siphon units, boost rate, deadline tasks and misses,
+  self-overhead against its bound, and the reason for whatever is not right.
+- **The box is shown by default.** A build that ships it switched off looks identical
+  to btop++ and the difference would have to be found in a menu.
+
+### Fixed
+
+- **The siphon compared units to nanoseconds.** `send()` checked
+  `capacity_before + units > budget_ns`, so nine units passed a check written for
+  nanoseconds and transport could outrun the fabric indefinitely. It now compares
+  units against usable capacity and moves the part that fits rather than refusing the
+  whole tick — refusing everything starved the chain, because the deadline layer
+  always has nine tasks and this fabric never has nine units of capacity.
+- **Capacity read as 0.00 from three wrong sources.** `usable_capacity()` was called
+  with no argument; a bare `capacity` attribute was tried, which does not exist; and
+  `usable_capacity` was looked up on `LocalBackend`, which has no such method. The
+  real API is `advertise()`. A capacity of zero reads as a verdict, not an absence.
+- **Conservation compared the wrong quantities.** `sent_units` is cumulative since
+  daemon start and `deadline.tasks` is work *waiting*, not work done. It now counts
+  units the transport actually carried this tick: 4.0 ≤ 8.15.
+- **`delta.deadline` was never assigned**, so `deadline.tasks` was always 0 and the
+  siphon reported "no critical work" forever. `_last_deadlines` was read through
+  `getattr(..., None)` and never written.
+- **The siphon compared a duration to an absolute monotonic clock**, so every send
+  refused with "deadline already passed".
+- **`DEADLINE_NS` was 2 ms against a 1 Hz tick**, so a deadline set this tick had
+  always expired before the siphon looked.
+- **The reader's intake cap closed its own window**, so the rate-scaled budget shrank
+  with it and the reader was compared against 20 ms while spending 134 ms. The cap now
+  stops parsing and lets the wall clock close the window.
+- **Debug instrumentation was shipping**: `_dbg` opened, serialized, appended and
+  closed a 590 MB log every 500 trace lines.
+- **The reader paid to drain a backlog it never parsed.** Sleeping accumulated events
+  the next window read and discarded. Reader fell from 120–152% of its bound to
+  26–62%.
+
+### Removed
+
+- The Qt app, and the tick fallback in `reader_budget.py` / `self_overhead.py`.
+
 ## 0.19.0 — the proof-bearing gate
 
 The reader's budget was nanosecond-native only when `schedstat` was readable, and
