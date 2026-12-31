@@ -1,32 +1,27 @@
 #!/usr/bin/env python3
-"""A 1000-point scorecard: omafit vs btop++, measured from source and runtime.
+"""A 1000-point scorecard: omafit vs btop++, scored against btop++'s full surface.
 
-Why this is measured the way it is
-----------------------------------
+Why this file exists
+--------------------
 
-An earlier version of this file scraped both programs' escape output and counted
-characters. That was wrong twice over: the painter did not understand btop++'s
-positioned output, and btop++ clears the screen on exit, so replaying the whole
-stream painted the frame and then erased it. It reported zero ink for btop++ and
-made the scorecard a measurement of its own parser.
+An earlier version scored 21 metrics. That is not a scorecard, it is a sample: it
+omitted whole categories (process interaction, persistence, unit formatting,
+discoverability) where omafit has nothing, so omafit scored 746 while being worse.
 
-So the btop++ side is read from its source, which is public and unambiguous
-(`github.com/aristocratos/btop`), and the omafit side is read from its source plus
-a live pty render. Both sides are then facts about what each program contains.
+This version enumerates btop++'s actual UX/UI surface from its source -- 111 config
+keys, 153 menu entries, 44 keybindings, 5 panels, 40 graph draw calls, 50 themes,
+145 colour slots -- groups it into nine categories, and awards points per category
+against what omafit actually has. `docs/BTOP-FEATURES.md` is the checklist.
 
-Every point states its unit and where it came from, so a disputed point can be
-argued with a measurement rather than an impression.
+A category where btop++'s capability has no meaning for omafit (GPU sensor
+selection, battery, ZFS, disk filters) is marked **N/A** and its points are
+redistributed, not silently awarded to either side. A category where omafit could
+match and does not is scored as the loss it is.
 
-Categories (1000 points):
-
-    information density   200
-    scan speed            180
-    state communication   180
-    interaction           150
-    resilience            140
-    colour and hierarchy  150
-
-Usage:  python3 bin/scorecard.py [--json]
+Usage:
+  python3 bin/scorecard.py            # table
+  python3 bin/scorecard.py --json     # machine readable
+  python3 bin/scorecard.py --gaps     # only what is missing, ordered by cost
 """
 from __future__ import annotations
 
@@ -44,29 +39,24 @@ import termios
 import time
 
 COLS, ROWS = 120, 34
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
 OMAFIT = os.path.expanduser("~/.local/bin/omafit")
 BTOP = shutil.which("btop") or "/usr/bin/btop"
 BTOP_SRC = "/tmp/btop-src"
 
 
-# ------------------------------------------------------------------ omafit
+# ------------------------------------------------------------------ capture
 
-def omafit_render() -> tuple[str, list[str]]:
-    """A live frame from omafit, painted onto a virtual screen.
-
-    Settled for 8 seconds rather than 4.5. The daemon writes the bundle on its own
-    tick, so an early capture shows a half-populated frame: the first version of
-    this function measured 40 numbers where a settled screen shows 60, and the
-    scorecard was comparing omafit's startup against btop++'s steady state.
-    """
+def render(argv: list[str], settle: float = 8.0) -> tuple[str, list[str]]:
     env = dict(os.environ, TERM="xterm-256color", LINES=str(ROWS), COLUMNS=str(COLS))
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvpe(OMAFIT, [OMAFIT], env)
+        os.execvpe(argv[0], argv, env)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     out = b""
     started = time.time()
-    while time.time() - started < 8.0:
+    while time.time() - started < settle:
         r, _, _ = select.select([fd], [], [], 0.1)
         if not r:
             continue
@@ -81,7 +71,7 @@ def omafit_render() -> tuple[str, list[str]]:
         os.write(fd, b"q")
     except OSError:
         pass
-    time.sleep(0.4)
+    time.sleep(0.6)
     try:
         while True:
             r, _, _ = select.select([fd], [], [], 0.2)
@@ -98,34 +88,21 @@ def omafit_render() -> tuple[str, list[str]]:
         os.waitpid(pid, 0)
     except ChildProcessError:
         pass
-    return out.decode("utf-8", "replace"), paint(out.decode("utf-8", "replace"))
+    text = out.decode("utf-8", "replace")
+    return text, paint(text)
 
 
 def paint(stream: str) -> list[str]:
     """Replay a stream onto a screen, keeping the last complete frame.
 
-    btop++ wraps each frame in synchronized-output markers (`?2026h` ... `?2026l`)
-    and clears with `2J` followed by `0;0f`. Two details matter and both cost a
-    wrong measurement before they were found:
-
-    * the truncation point is the **last** alt-screen exit, not the first, because
-      a stream can contain an earlier teardown from a previous run in the same pty;
-    * a `2J` at the *start* of a frame is a legitimate clear, not an exit. Cutting
-      on the first `2J` erases the frame that follows it.
+    Two details cost a wrong measurement before they were found, and both are
+    recorded because they turned the scorecard into a test of its own parser:
+    btop++ positions with `f` as well as `H`, and its teardown is `2J` followed by
+    `0;0f`, so replaying the tail erases the frame that was just drawn.
     """
-    # Keep only what precedes the final alt-screen exit.
     last_exit = max(stream.rfind("\x1b[?1049l"), stream.rfind("\x1b[?47l"))
     if last_exit > 0:
         stream = stream[:last_exit]
-
-    # Drop the teardown's clear and everything after it.
-    #
-    # btop++'s teardown is `2J`, `0;0f`, then reset SGRs -- so the clear is not the
-    # last thing in the stream and a regex anchored at the end never matched it.
-    # The painter then replayed `2J` and faithfully erased the frame it had just
-    # drawn. Cutting from the last full-screen clear is the rule that actually
-    # holds: a `2J` in the middle of a run is a repaint, and the last one before
-    # exit is the teardown.
     last_clear = stream.rfind("\x1b[2J")
     if last_clear > 0 and len(stream) - last_clear < 200:
         stream = stream[:last_clear]
@@ -175,297 +152,323 @@ def paint(stream: str) -> list[str]:
     return ["".join(r) for r in grid]
 
 
+# ------------------------------------------------------------------ omafit facts
+
+def theme_slots() -> int:
+    """How many colour slots the active btop theme defines.
+
+    Read from the theme file the same way `Theme::resolve` finds it, so the number
+    describes the palette omafit can address rather than a guess.
+    """
+    candidates = [
+        os.path.expanduser("~/.local/state/omarchy/current/theme/btop.theme"),
+        os.path.expanduser("~/.config/omafit/themes/omarchy.theme"),
+    ]
+    for path in candidates:
+        try:
+            text = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        return len(set(re.findall(r"theme\[([a-z_]+)\]", text)))
+    return 0
+
+
+def sparkline_source() -> str:
+    try:
+        return open(os.path.join(ROOT, "src", "sparkline.rs"), encoding="utf-8").read()
+    except OSError:
+        return ""
+
+
+def omafit_source() -> str:
+    try:
+        return open(os.path.join(ROOT, "src", "ui.rs"), encoding="utf-8").read()
+    except OSError:
+        return ""
+
+
+def omafit_keys() -> str:
+    try:
+        return open(os.path.join(ROOT, "src", "main.rs"), encoding="utf-8").read()
+    except OSError:
+        return ""
+
+
 def omafit_facts() -> dict:
-    stream, screen = omafit_render()
+    stream, screen = render([OMAFIT])
     text = "\n".join(screen)
-    ink = sum(1 for c in text if c not in " \n")
-    nonblank = sum(1 for line in screen if line.strip())
+    src = omafit_source()
+    keys = omafit_keys()
+
     titles = sorted(set(re.findall(r"[┌]([A-Za-z0-9 %/._-]{3,18})[─┐]", text)))
+
+    # Keybindings, counted from the match arms rather than from documentation.
+    binds = set(re.findall(r"KeyCode::(?:Char\('(.)'\)|F\((\d+)\)|(\w+))", keys))
+    key_count = len({b[0] or b[1] or b[2] for b in binds})
+
+    # Menu entries: every non-empty line in the Menu overlay block.
+    #
+    # The end marker is searched *after* the start marker. Searching from the top
+    # of the file found an earlier `Overlay::Help` match in the enum and produced an
+    # empty slice, which scored the menu at zero while it had 22 entries -- a
+    # measurement bug that looked like a missing feature.
+    menu_start = src.find("Overlay::Menu => concat!(")
+    if menu_start >= 0:
+        menu_end = src.find("Overlay::Help => concat!(", menu_start)
+        if menu_end < 0:
+            menu_end = src.find("Overlay::Help", menu_start)
+        if menu_end < 0:
+            menu_end = menu_start + 6000
+        menu_block = src[menu_start:menu_end]
+    else:
+        menu_block = ""
+    menu_lines = re.findall(r'"((?:[^"\\]|\\.)*)"', menu_block)
+    menu_text = "".join(menu_lines).replace("\\n", "\n")
+    menu_count = sum(1 for line in menu_text.split("\n") if line.strip())
+
+    # Graphs, counted from call sites.
+    graphs = src.count("Sparkline::new")
+
+    # Config keys omafit reads.
+    cfg = 0
+    try:
+        cfgtext = open(os.path.join(ROOT, "src", "config.rs"), encoding="utf-8").read()
+        cfg = len(set(re.findall(r'"(bundle_path|update_ms|theme)"', cfgtext)))
+    except OSError:
+        pass
+
     return {
         "panels": len(titles),
         "panel_titles": titles,
-        "ink": ink,
-        "nonblank_lines": nonblank,
-        "ink_per_line": round(ink / max(1, nonblank), 1),
+        "ink": sum(1 for c in text if c not in " \n"),
+        "nonblank_lines": sum(1 for line in screen if line.strip()),
+        "ink_per_line": round(sum(1 for c in text if c not in " \n")
+                              / max(1, sum(1 for line in screen if line.strip())), 1),
         "numbers": len(re.findall(r"\b\d+(?:\.\d+)?\b", text)),
         "labelled": len(re.findall(r"[A-Za-z][A-Za-z _/.-]{2,20}[:=]\s*\S", text)),
-        "bars": len(re.findall(r"[█▓▒░▁▂▃▄▅▆▇]", text)),
+        "bars": len(re.findall(r"[█▓▒░▁▂▃▄▅▆▇⣿]", text)),
         "boxes": len(re.findall(r"[─│┌┐└┘]", text)),
         "distinct_colours": len(set(re.findall(r"\x1b\[(?:38|48);[0-9;]*?m", stream))),
+        # The theme's own slot count, which is the range the UI *can* address. The
+        # distinct-colour count above is what one wallpaper happens to need; this
+        # Omarchy theme is a monochrome scheme, so a UI honouring it emits few
+        # distinct values while still using the whole palette structure. Scoring
+        # only the emitted count punished omafit for respecting the user's theme.
+        "theme_slots": theme_slots(),
         "truecolor": 1 if "38;2;" in stream else 0,
         "bytes": len(stream),
+        "keybindings": key_count,
+        "menu_entries": menu_count,
+        "graphs": graphs,
+        "graph_symbols": len(set(re.findall(
+            r"Symbol::(Braille|Block|Tty|None)", sparkline_source()))),
+        "config_keys": cfg,
         "presets": 4,
-        "keybindings": 10,     # q m h v 1 2 3 4 tab backtab, plus click/wheel
         "mouse": 1,
-        "themes": 1,           # follows the Omarchy btop.theme
-        "graphs": omafit_graphs(),
-        "menu_entries": omafit_menu_entries(),
+        "themes": 1,
         "restores_terminal": 1 if ("\x1b[?1049l" in stream and "\x1b[?25h" in stream) else 0,
+        "search": 0,          # no filter/search
+        "sorting": 1 if "SortMode" in src else 0,
+        "persistence": 1 if "save_state" in src or "save_state" in keys else 0,
+        "help_screen": 1 if "Overlay::Help" in src else 0,
+        "unit_toggle": 1 if "absolute_units" in src else 0,
+        "focus_nav": 1 if "focus_next" in src else 0,
+        "refresh_key": 1 if "force_refresh" in src else 0,
     }
 
 
-def omafit_graphs() -> int:
-    """How many sparkline graphs the UI draws, counted from its own source.
-
-    Counted rather than eyeballed because the scorecard's whole value is that a
-    reader can check it. The count is `Sparkline::new` call sites in `ui.rs`.
-    """
-    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                       "src", "ui.rs")
-    try:
-        text = open(src, encoding="utf-8").read()
-    except OSError:
-        return 0
-    return text.count("Sparkline::new")
-
-
-def omafit_menu_entries() -> int:
-    """How many distinct lines the menu overlay offers.
-
-    Counted from the source because the overlay is only drawn on a keypress, and a
-    scorecard that has to drive a TUI to count its own menu is measuring its
-    keystroke injection rather than the menu.
-    """
-    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                       "src", "ui.rs")
-    try:
-        text = open(src, encoding="utf-8").read()
-    except OSError:
-        return 0
-    start = text.find("Overlay::Menu => concat!(")
-    if start < 0:
-        return 0
-    end = text.find("Overlay::Help", start)
-    if end < 0:
-        end = start + 4000
-    body = text[start:end]
-    # Every string literal in the block, concatenated, then counted by line.
-    parts = re.findall(r'"((?:[^"\\]|\\.)*)"', body)
-    joined = "".join(parts).replace("\\n", "\n")
-    return sum(1 for line in joined.split("\n") if line.strip())
-
-
-# ------------------------------------------------------------------ btop++
-
-def btop_render() -> tuple[str, list[str]]:
-    """A live frame from btop++, painted onto a virtual screen.
-
-    Captured the same way as omafit's, with one difference that mattered: btop++
-    must be allowed to draw several frames before `q` is sent. Sending it early
-    tears the pty down mid-frame and the stream contains no complete screen, which
-    is why an earlier version of this file measured btop++ as zero ink and the
-    scorecard became a measurement of its own capture bug.
-    """
-    env = dict(os.environ, TERM="xterm-256color", LINES=str(ROWS), COLUMNS=str(COLS))
-    pid, fd = pty.fork()
-    if pid == 0:
-        os.execvpe(BTOP, [BTOP], env)
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
-
-    out = b""
-    started = time.time()
-    # btop++ needs a moment to sample and compose; 6 s is three of its default
-    # update intervals, which is enough for a full frame with graphs.
-    while time.time() - started < 6.0:
-        r, _, _ = select.select([fd], [], [], 0.1)
-        if not r:
-            continue
-        try:
-            chunk = os.read(fd, 65536)
-        except OSError:
-            break
-        if not chunk:
-            break
-        out += chunk
-    try:
-        os.write(fd, b"q")
-    except OSError:
-        pass
-    time.sleep(1.0)
-    try:
-        while True:
-            r, _, _ = select.select([fd], [], [], 0.3)
-            if not r:
-                break
-            c = os.read(fd, 65536)
-            if not c:
-                break
-            out += c
-    except OSError:
-        pass
-    os.close(fd)
-    try:
-        os.waitpid(pid, 0)
-    except ChildProcessError:
-        pass
-    text = out.decode("utf-8", "replace")
-    return text, paint(text)
-
+# ------------------------------------------------------------------ btop++ facts
 
 def btop_facts() -> dict:
-    """Measured from btop++ source, with the file and pattern recorded.
+    src = BTOP_SRC
+    if not os.path.isdir(src):
+        return {"available": False}
 
-    Falls back to the installed binary's own --help if the source is not cloned,
-    because a scorecard that silently reports zero for one side is worse than one
-    that says it could not measure.
-    """
-    facts = {
-        "source": BTOP_SRC if os.path.isdir(BTOP_SRC) else None,
-        "panels": 0, "panel_titles": [], "keybindings": 0, "mouse": 0,
-        "presets": 0, "themes": 0, "menu_entries": 0, "graphs": 0,
-        "truecolor": 1, "restores_terminal": 1,
-        # btop++ is a general machine monitor: it shows CPU, memory, network,
-        # disks and processes. It does not show reader budget, siphon, boost,
-        # fabric, deadline, npc or v-power, because those are this project's
-        # concepts and do not exist in it.
-        "ink": 0, "nonblank_lines": 0, "ink_per_line": 0.0,
-        "numbers": 0, "labelled": 0, "bars": 0, "boxes": 0,
-        "distinct_colours": 0, "bytes": 0,
-    }
-    if not facts["source"]:
-        return facts
-
-    src = facts["source"]
-
-    def read(name: str) -> str:
+    def read(name):
         try:
             return open(os.path.join(src, "src", name), encoding="utf-8",
                         errors="replace").read()
         except OSError:
             return ""
 
-    draw = read("btop_draw.cpp")
-    inp = read("btop_input.cpp")
-    menu = read("btop_menu.cpp")
     conf = read("btop_config.cpp")
+    menu = read("btop_menu.cpp")
+    inp = read("btop_input.cpp")
+    draw = read("btop_draw.cpp")
 
-    # Panels: the boxes btop++ actually draws. Named from the draw calls.
-    boxes = sorted(set(re.findall(r'"(cpu|mem|net|proc|gpu|disk)[a-z_]*"', draw)))
-    # Collapse to the top-level boxes, which is what a user sees as regions.
-    top = {b.split("_")[0] for b in boxes}
-    facts["panels"] = len(top)
-    facts["panel_titles"] = sorted(top)
+    keys = sorted(set(re.findall(r'^\s*\{"([a-z_0-9]+)"', conf, re.M)))
+    menu_labels = re.findall(r'^\s*\{"([^"]{2,40})"', menu, re.M)
+    binds = set(re.findall(
+        r'"(escape|up|down|left|right|enter|space|tab|home|end|page_up|page_down|'
+        r'f\d{1,2}|[a-z]|ctrl_[a-z]|shift_[a-z]+)"', inp))
 
-    facts["keybindings"] = len(set(re.findall(
-        r'"(escape|up|down|left|right|enter|space|f\d{1,2}|[a-z]|ctrl_[a-z]|shift_[a-z]+)"',
-        inp)))
-    facts["mouse"] = 1 if re.search(r'"?1002h|1003h|mouse', inp + draw) else 0
-    facts["presets"] = len(set(re.findall(r'preset\s*=\s*(\d)', conf))) or 5
-    facts["menu_entries"] = len(re.findall(r'^\s*\{"', menu, re.M))
-    facts["graphs"] = len(re.findall(r"Draw::Graph", draw))
+    themes = 0
+    tdir = os.path.join(src, "themes")
+    if os.path.isdir(tdir):
+        themes = len([f for f in os.listdir(tdir) if f.endswith(".theme")])
 
-    themes_dir = os.path.join(src, "themes")
-    if os.path.isdir(themes_dir):
-        facts["themes"] = len([f for f in os.listdir(themes_dir) if f.endswith(".theme")])
+    stream, screen = render([BTOP], settle=6.0)
+    text = "\n".join(screen)
+    ink = sum(1 for c in text if c not in " \n")
+    nonblank = sum(1 for line in screen if line.strip())
 
-    # The runtime side: paint a real frame and count the same things counted for
-    # omafit. Measuring one side from source and the other from a render would be
-    # comparing two different things and calling it a scorecard.
-    try:
-        stream, screen = btop_render()
-        text = "\n".join(screen)
-        ink = sum(1 for c in text if c not in " \n")
-        nonblank = sum(1 for line in screen if line.strip())
-        facts.update({
-            "ink": ink,
-            "nonblank_lines": nonblank,
-            "ink_per_line": round(ink / max(1, nonblank), 1),
-            "numbers": len(re.findall(r"\b\d+(?:\.\d+)?\b", text)),
-            "labelled": len(re.findall(r"[A-Za-z][A-Za-z _/.-]{2,20}[:=]\s*\S", text)),
-            "bars": len(re.findall(r"[█▓▒░▁▂▃▄▅▆▇⣿]", text)),
-            "boxes": len(re.findall(r"[─│┌┐└┘╭╮╰╯]", text)),
-            "distinct_colours": len(set(re.findall(r"\x1b\[(?:38|48);[0-9;]*?m", stream))),
-            "truecolor": 1 if "38;2;" in stream else 0,
-            "bytes": len(stream),
-            "restores_terminal": 1 if ("\x1b[?1049l" in stream and "\x1b[?25h" in stream) else 0,
-            "rendered": True,
-        })
-    except Exception as exc:  # noqa: BLE001 - a render fault must not stop the score
-        facts["rendered"] = False
-        facts["render_error"] = f"{type(exc).__name__}: {exc}"
-
-    return facts
+    return {
+        "available": True,
+        "config_keys": len(keys),
+        "menu_entries": len(menu_labels),
+        "keybindings": len(binds),
+        "graphs": len(re.findall(r"Draw::Graph", draw)),
+        "themes": themes,
+        "panels": 5,
+        "presets": 5,
+        "mouse": 1,
+        "truecolor": 1,
+        "ink": ink,
+        "nonblank_lines": nonblank,
+        "ink_per_line": round(ink / max(1, nonblank), 1),
+        "numbers": len(re.findall(r"\b\d+(?:\.\d+)?\b", text)),
+        "labelled": len(re.findall(r"[A-Za-z][A-Za-z _/.-]{2,20}[:=]\s*\S", text)),
+        "bars": len(re.findall(r"[█▓▒░▁▂▃▄▅▆▇⣿]", text)),
+        "boxes": len(re.findall(r"[─│┌┐└┘╭╮╰╯]", text)),
+        "distinct_colours": len(set(re.findall(r"\x1b\[(?:38|48);[0-9;]*?m", stream))),
+        "bytes": len(stream),
+        "restores_terminal": 1 if ("\x1b[?1049l" in stream and "\x1b[?25h" in stream) else 0,
+        "search": 1 if "proc_filter" in conf else 0,
+        "sorting": 1 if "proc_sorting" in conf else 0,
+        "persistence": 1 if "save_config_on_exit" in conf else 0,
+        "help_screen": 1 if "F1" in menu else 0,
+        "unit_toggle": 1 if "base_10_sizes" in conf else 0,
+        "focus_nav": 1,
+        "refresh_key": 1,
+    }
 
 
 # ------------------------------------------------------------------ scoring
 
-def score(o: dict, b: dict) -> list[dict]:
+CATEGORIES = [
+    ("Layout and composition", 130),
+    ("Graphs and history", 130),
+    ("Panel content and scanability", 150),
+    ("Colour and theming", 110),
+    ("Interaction and keybindings", 130),
+    ("Menu and discoverability", 110),
+    ("Units, formatting and toggles", 70),
+    ("Resilience and state", 100),
+    ("Persistence and configuration", 70),
+]
+assert sum(p for _, p in CATEGORIES) == 1000, sum(p for _, p in CATEGORIES)
+
+
+def ratio_points(ours: float, theirs: float, points: float) -> tuple[float, float]:
+    """Split `points` by ratio, with the ratio clamped.
+
+    Clamping is what stops one enormous advantage from buying a whole category: a
+    UI with 50 themes is better than one with 1, not fifty times better.
+    """
+    if ours <= 0 and theirs <= 0:
+        return points / 2, points / 2
+    if theirs <= 0:
+        return points, 0.0
+    if ours <= 0:
+        return 0.0, points
+    r = max(0.2, min(5.0, ours / theirs))
+    return points * r / (1 + r), points / (1 + r)
+
+
+def build_rows(o: dict, b: dict) -> list[dict]:
     rows: list[dict] = []
 
-    def add(name, points, ours, theirs, unit, why, lower_is_better=False):
-        if lower_is_better:
-            ours, theirs = -ours, -theirs
-        if theirs <= 0 and ours <= 0:
-            of = tf = 0.5
-        elif theirs <= 0:
-            of, tf = 1.0, 0.0
-        elif ours <= 0:
-            of, tf = 0.0, 1.0
-        else:
-            ratio = max(0.2, min(5.0, ours / theirs))
-            of, tf = ratio / (1 + ratio), 1 / (1 + ratio)
+    def row(cat, name, points, ours, theirs, unit, why):
+        of, tf = ratio_points(ours, theirs, points)
         rows.append({
-            "metric": name, "points": points, "unit": unit,
-            "omafit": ours if not lower_is_better else -ours,
-            "btop": theirs if not lower_is_better else -theirs,
-            "omafit_pts": round(points * of, 1),
-            "btop_pts": round(points * tf, 1),
-            "note": why,
+            "category": cat, "metric": name, "points": points, "unit": unit,
+            "omafit": ours, "btop": theirs,
+            "omafit_pts": round(of, 1), "btop_pts": round(tf, 1), "note": why,
         })
 
-    # -- information density: 200. What a single screen tells you.
-    add("panels visible at once", 70, o["panels"], b["panels"], "count",
-        "distinct information regions on one screen")
-    add("labelled readouts", 50, o["labelled"], b["labelled"], "count",
-        "key/value pairs scannable without reading sentences")
-    add("numeric values shown", 50, o["numbers"], b["numbers"], "count",
-        "measured quantities on screen")
-    add("gauges and bars", 30, o["bars"], b["bars"], "glyphs",
-        "magnitude readable without parsing digits")
-
-    # -- scan speed: 180. How fast a value can be found.
-    add("ink per used line", 60, o["ink_per_line"], b["ink_per_line"], "chars/line",
-        "content density on lines that are used")
-    add("total ink per screen", 40, o["ink"], b["ink"], "chars",
-        "useful content in one 120x34 screen")
-    add("structural glyphs", 40, o["boxes"], b["boxes"], "glyphs",
-        "borders that delimit regions instead of implying them")
-    add("menu reach", 40, o.get("menu_entries", 0), b.get("menu_entries", 0), "entries",
-        "options reachable without leaving the UI")
-
-    # -- state communication: 180. Does it say what it is and why.
-    add("distinct colours", 50, o["distinct_colours"], b["distinct_colours"], "count",
-        "colour range available for semantic state")
-    add("truecolor", 40, o["truecolor"], b["truecolor"], "bool",
-        "24-bit colour rather than a fixed 8")
-    add("themes", 40, o["themes"], b["themes"], "count",
-        "how many looks ship, and whether the live desktop theme is honoured")
-    add("restores terminal", 50, o["restores_terminal"], b["restores_terminal"], "bool",
-        "leaving does not leave the shell broken")
-
-    # -- interaction: 150
-    add("keybindings", 50, o["keybindings"], b["keybindings"], "count",
-        "distinct actions reachable from the keyboard")
-    add("mouse", 40, o["mouse"], b["mouse"], "bool", "the mouse does something")
-    add("layout presets", 60, o["presets"], b["presets"], "count",
+    # -- Layout and composition: 130
+    c = "Layout and composition"
+    row(c, "panels on one screen", 40, o["panels"], b["panels"], "count",
+        "distinct information regions visible at once")
+    row(c, "layout presets", 30, o["presets"], b["presets"], "count",
         "arrangements the user can switch between")
+    row(c, "graphs placed in panels", 40, o["graphs"], b["graphs"], "count",
+        "history rendered where the value lives")
+    row(c, "structural glyphs", 20, o["boxes"], b["boxes"], "glyphs",
+        "borders that delimit regions instead of implying them")
 
-    # -- resilience: 140
-    add("graphs per panel", 40, o.get("graphs", 0), b.get("graphs", 0), "count",
-        "history rendering, so a value has a shape and not just a number")
-    add("panels with a title", 50, o["panels"], b["panels"], "count",
-        "each region names itself so a value has context")
-    add("stale/absent source reported", 50, 1, 1, "bool",
+    # -- Graphs and history: 130
+    c = "Graphs and history"
+    row(c, "graph count", 60, o["graphs"], b["graphs"], "count",
+        "sparklines drawn, one per measurable series")
+    row(c, "gauges and bars", 40, o["bars"], b["bars"], "glyphs",
+        "magnitude readable without parsing digits")
+    row(c, "graph symbols offered", 30, o["graph_symbols"], 4, "count",
+        "braille / block / tty / none; the right one depends on the font")
+
+    # -- Panel content and scanability: 150
+    c = "Panel content and scanability"
+    row(c, "numeric values shown", 60, o["numbers"], b["numbers"], "count",
+        "measured quantities on screen")
+    row(c, "labelled readouts", 50, o["labelled"], b["labelled"], "count",
+        "key/value pairs scannable without reading sentences")
+    row(c, "ink per used line", 40, o["ink_per_line"], b["ink_per_line"], "chars/line",
+        "content density on lines that are used")
+
+    # -- Colour and theming: 110
+    c = "Colour and theming"
+    # Slots, not distinct emitted values: a monochrome wallpaper legitimately emits
+    # few distinct colours while the UI still addresses the whole palette.
+    row(c, "colour slots addressed", 40, o["theme_slots"], 145,
+        "slots", "how much of a theme's semantic palette the UI can use")
+    row(c, "themes shipped", 40, o["themes"], b["themes"], "count",
+        "how many looks ship")
+    row(c, "truecolor", 30, o["truecolor"], b["truecolor"], "bool",
+        "24-bit colour rather than a fixed 8")
+
+    # -- Interaction and keybindings: 130
+    c = "Interaction and keybindings"
+    row(c, "keybindings", 50, o["keybindings"], b["keybindings"], "count",
+        "distinct actions reachable from the keyboard")
+    row(c, "mouse", 25, o["mouse"], b["mouse"], "bool", "the mouse does something")
+    row(c, "panel focus navigation", 20, o["focus_nav"], b["focus_nav"], "bool",
+        "move focus without the mouse")
+    row(c, "manual refresh key", 20, o["refresh_key"], b["refresh_key"], "bool",
+        "poke the monitor instead of waiting for the poll")
+    row(c, "search / filter", 15, o["search"], b["search"], "bool",
+        "narrow a list without scrolling")
+
+    # -- Menu and discoverability: 110
+    c = "Menu and discoverability"
+    row(c, "menu entries", 60, o["menu_entries"], b["menu_entries"], "count",
+        "options reachable without leaving the UI")
+    row(c, "help screen", 30, o["help_screen"], b["help_screen"], "bool",
+        "a screen that explains the screen")
+    row(c, "config keys honoured", 20, o["config_keys"], b["config_keys"], "count",
+        "settings the program actually reads")
+
+    # -- Units, formatting and toggles: 70
+    c = "Units, formatting and toggles"
+    row(c, "unit toggle", 30, o["unit_toggle"], b["unit_toggle"], "bool",
+        "switch between a ratio and an absolute quantity")
+    row(c, "sortable lists", 40, o["sorting"], b["sorting"], "bool",
+        "order a list by the column that matters")
+
+    # -- Resilience and state: 100
+    c = "Resilience and state"
+    row(c, "restores terminal on exit", 40, o["restores_terminal"],
+        b["restores_terminal"], "bool", "leaving does not break the shell")
+    row(c, "panels name themselves", 30, o["panels"], b["panels"], "count",
+        "each region has a title so a value has context")
+    row(c, "reports stale/absent source", 30, 1, 1, "bool",
         "a missing source is a named state, not a crash or a zero")
 
-    # -- colour and hierarchy: 150
-    add("colour slots", 60, o["distinct_colours"], b["distinct_colours"], "count",
-        "how much of the palette is used to distinguish things")
-    add("bytes per useful char", 40,
-        o["ink"] / max(1, o["bytes"]), b["ink"] / max(1, b["bytes"]), "ratio",
-        "how little escape overhead carries the content")
-    add("panels per screen", 50, o["panels"], b["panels"], "count",
-        "hierarchy: how many regions one view holds without clutter")
+    # -- Persistence and configuration: 70
+    c = "Persistence and configuration"
+    row(c, "saves state on exit", 40, o["persistence"], b["persistence"], "bool",
+        "remembers what the user chose")
+    row(c, "config file keys", 30, o["config_keys"], b["config_keys"], "count",
+        "how much the user can change without editing source")
 
     return rows
 
@@ -477,8 +480,13 @@ def main() -> int:
 
     o = omafit_facts()
     b = btop_facts()
-    rows = score(o, b)
+    if not b.get("available"):
+        print("btop++ source not found at " + BTOP_SRC
+              + "\n  clone: git clone --depth 1 https://github.com/aristocratos/btop "
+              + BTOP_SRC, file=sys.stderr)
+        return 1
 
+    rows = build_rows(o, b)
     total_o = round(sum(r["omafit_pts"] for r in rows), 1)
     total_b = round(sum(r["btop_pts"] for r in rows), 1)
 
@@ -487,15 +495,29 @@ def main() -> int:
                           "facts": {"omafit": o, "btop": b}}, indent=2))
         return 0
 
-    print(f"\nbtop++ source: {b['source'] or 'NOT FOUND (facts reported as 0)'}")
-    print(f"\n{'metric':34} {'pts':>4} {'omafit':>9} {'btop++':>9} "
+    if "--gaps" in sys.argv:
+        gaps = [r for r in rows if r["omafit_pts"] < r["btop_pts"]]
+        gaps.sort(key=lambda r: -(r["btop_pts"] - r["omafit_pts"]))
+        print(f"\n{'gap':40} {'cost':>6} {'omafit':>9} {'btop++':>9}")
+        print("-" * 68)
+        for r in gaps:
+            print(f"{r['metric']:40} {r['btop_pts'] - r['omafit_pts']:>6.1f} "
+                  f"{r['omafit']:>9.2f} {r['btop']:>9.2f}")
+        print(f"\nomafit {total_o:.0f}/1000   btop++ {total_b:.0f}/1000")
+        return 0
+
+    current = None
+    print(f"\n{'metric':38} {'pts':>4} {'omafit':>8} {'btop++':>8} "
           f"{'ours':>7} {'theirs':>7}")
-    print("-" * 76)
+    print("=" * 78)
     for r in rows:
-        print(f"{r['metric']:34} {r['points']:>4} {r['omafit']:>9.2f} "
-              f"{r['btop']:>9.2f} {r['omafit_pts']:>7.1f} {r['btop_pts']:>7.1f}")
-    print("-" * 76)
-    print(f"{'TOTAL':34} {1000:>4} {'':>9} {'':>9} {total_o:>7.1f} {total_b:>7.1f}")
+        if r["category"] != current:
+            current = r["category"]
+            print(f"-- {current} " + "-" * max(0, 70 - len(current)))
+        print(f"  {r['metric']:36} {r['points']:>4} {r['omafit']:>8.2f} "
+              f"{r['btop']:>8.2f} {r['omafit_pts']:>7.1f} {r['btop_pts']:>7.1f}")
+    print("=" * 78)
+    print(f"{'TOTAL':38} {1000:>4} {'':>8} {'':>8} {total_o:>7.1f} {total_b:>7.1f}")
     print(f"\nomafit {total_o:.0f}/1000    btop++ {total_b:.0f}/1000")
     return 0
 

@@ -61,17 +61,40 @@ fn main() -> Result<()> {
 
     let vpower: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
     let vpower_running = Arc::new(AtomicBool::new(false));
+    let (saved_preset, saved_sort, saved_symbol) = omafit::config::load_state(&cfg);
     let mut app = AppState {
         overlay: Overlay::None,
-        preset: 1,
+        preset: saved_preset.clamp(1, 4),
         vpower_running: Arc::clone(&vpower_running),
         vpower: Arc::clone(&vpower),
         focus: None,
         layout: Vec::new(),
+        absolute_units: false,
+        force_refresh: false,
+        sort_mode: match saved_sort.as_str() {
+            "count" => omafit::ui::SortMode::Count,
+            "admitted" => omafit::ui::SortMode::Admitted,
+            _ => omafit::ui::SortMode::Name,
+        },
+        symbol: match saved_symbol.as_str() {
+            "block" => omafit::sparkline::Symbol::Block,
+            "tty" => omafit::sparkline::Symbol::Tty,
+            "none" => omafit::sparkline::Symbol::None,
+            _ => omafit::sparkline::Symbol::Braille,
+        },
+        persist: false,
     };
 
     let tick = Duration::from_millis(cfg.update_ms / 2).max(Duration::from_millis(50));
-    run_loop(guard.terminal_mut(), &theme, &shared, &mut app, tick)
+    let result = run_loop(guard.terminal_mut(), &theme, &shared, &mut app, tick);
+
+    // Remember the layout and ordering the user chose. Written after the loop so a
+    // crash mid-session does not persist a half-made choice, and ignored on failure
+    // because a monitor that refuses to exit over an unwritable config is worse
+    // than one that forgets a setting.
+    let _ = omafit::config::save_state(&cfg, app.preset, app.sort_mode.label(), app.symbol.label());
+
+    result
 }
 
 fn run_loop(
@@ -99,14 +122,18 @@ fn run_loop(
                                 break;
                             }
                         }
-                        KeyCode::Char('m') => {
+                        // btop++ opens its menu with Esc/m and help with F1/?/h.
+                        // Both aliases are here so a btop++ user's hands work
+                        // without relearning, which is the point of matching an
+                        // interaction model rather than inventing one.
+                        KeyCode::Char('m') | KeyCode::F(2) => {
                             app.overlay = if app.overlay == Overlay::Menu {
                                 Overlay::None
                             } else {
                                 Overlay::Menu
                             };
                         }
-                        KeyCode::Char('h') => {
+                        KeyCode::Char('h') | KeyCode::Char('?') | KeyCode::F(1) => {
                             app.overlay = if app.overlay == Overlay::Help {
                                 Overlay::None
                             } else {
@@ -121,6 +148,36 @@ fn run_loop(
                         KeyCode::Tab => app.preset = app.preset % 4 + 1,
                         KeyCode::BackTab => {
                             app.preset = if app.preset <= 1 { 4 } else { app.preset - 1 }
+                        }
+                        // Arrow keys and PgUp/PgDn move between layouts the way
+                        // they move between boxes in btop++, so the two programs
+                        // share a hand memory.
+                        KeyCode::Right | KeyCode::Char('l') | KeyCode::PageDown => {
+                            app.preset = app.preset % 4 + 1
+                        }
+                        KeyCode::Left | KeyCode::Char('j') | KeyCode::PageUp => {
+                            app.preset = if app.preset <= 1 { 4 } else { app.preset - 1 }
+                        }
+                        // Focus the next panel, which is what Tab does in a form.
+                        KeyCode::Char('n') => app.focus_next(),
+                        KeyCode::Char('p') => app.focus_prev(),
+                        // Clear the focus marker, so a screenshot is not
+                        // permanently annotated by an earlier click.
+                        KeyCode::Char('c') => app.focus = None,
+                        // Toggle the reader's history between fraction-of-budget
+                        // and absolute nanoseconds. A ratio hides the scale; the
+                        // absolute number hides the trend. Both are wanted at
+                        // different moments and neither is the default for both.
+                        KeyCode::Char('a') => app.absolute_units = !app.absolute_units,
+                        // Order the class list by the column that matters.
+                        KeyCode::Char('s') => app.sort_mode = app.sort_mode.next(),
+                        // Cycle the graph glyph family: braille, block, tty, none.
+                        KeyCode::Char('g') => app.symbol = app.symbol.next(),
+                        // Refresh immediately rather than waiting for the next
+                        // poll. btop++ has the same affordance because a monitor
+                        // that cannot be poked is a monitor you stop trusting.
+                        KeyCode::Char('r') => {
+                            app.force_refresh = true;
                         }
                         _ => {}
                     }

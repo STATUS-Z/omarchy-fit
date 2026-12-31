@@ -1,9 +1,9 @@
 use crate::bundle::age_seconds;
 use crate::collector::Feed;
-use crate::sparkline::Sparkline;
+use crate::sparkline::{Sparkline, Symbol};
 use crate::theme::Theme;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Gauge, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
@@ -31,6 +31,44 @@ pub struct AppState {
     /// that is actually on screen rather than a second layout that could drift
     /// from it. Written by `draw`, read by `panel_at`.
     pub layout: Vec<(Panel, Rect)>,
+    /// Whether the reader panel shows absolute nanoseconds instead of a fraction
+    /// of budget. Toggled with `a`.
+    pub absolute_units: bool,
+    /// Set by `r`; the loop consumes it to redraw without waiting for the poll.
+    pub force_refresh: bool,
+    /// Which column the NPC class list is ordered by. Toggled with `s`. btop++
+    /// lets the process list be sorted because a list is only useful when ordered
+    /// by the thing you are looking for; the class list has the same property.
+    pub sort_mode: SortMode,
+    /// The glyph family the graphs are drawn with. Toggled with `g`.
+    pub symbol: Symbol,
+    /// Set when the user quits, so the next run starts where this one ended.
+    pub persist: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortMode {
+    Name,
+    Count,
+    Admitted,
+}
+
+impl SortMode {
+    pub fn next(self) -> Self {
+        match self {
+            SortMode::Name => SortMode::Count,
+            SortMode::Count => SortMode::Admitted,
+            SortMode::Admitted => SortMode::Name,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortMode::Name => "name",
+            SortMode::Count => "count",
+            SortMode::Admitted => "admitted",
+        }
+    }
 }
 
 impl AppState {
@@ -44,6 +82,41 @@ impl AppState {
                     && y < rect.y.saturating_add(rect.height)
             })
             .map(|(panel, _)| *panel)
+    }
+
+    /// Focus the next panel in the order the layout recorded.
+    pub fn focus_next(&mut self) {
+        if self.layout.is_empty() {
+            return;
+        }
+        let order: Vec<Panel> = self.layout.iter().map(|(p, _)| *p).collect();
+        self.focus = match self.focus {
+            None => order.first().copied(),
+            Some(current) => {
+                let at = order.iter().position(|p| *p == current);
+                match at {
+                    Some(i) => order.get((i + 1) % order.len()).copied(),
+                    None => order.first().copied(),
+                }
+            }
+        };
+    }
+
+    pub fn focus_prev(&mut self) {
+        if self.layout.is_empty() {
+            return;
+        }
+        let order: Vec<Panel> = self.layout.iter().map(|(p, _)| *p).collect();
+        self.focus = match self.focus {
+            None => order.last().copied(),
+            Some(current) => {
+                let at = order.iter().position(|p| *p == current);
+                match at {
+                    Some(0) | None => order.last().copied(),
+                    Some(i) => order.get(i - 1).copied(),
+                }
+            }
+        };
     }
 }
 
@@ -288,6 +361,23 @@ fn focus_detail(panel: Panel, feed: &Feed) -> String {
 /// highlight colour. That is the whole affordance: a click has to produce a visible
 /// change or the user cannot tell whether it registered, and a monitor that responds
 /// invisibly is indistinguishable from one that does not respond.
+/// The gradient colour a meter should use, by how much of its budget it has spent.
+///
+/// btop++ colours its meters along a start/mid/end gradient so a full bar reads as
+/// "bad" before the number is parsed. The theme carries those three slots per
+/// quantity; using one of them was leaving two thirds of the semantic range unused,
+/// which is why omafit used nine colour keys where btop++ uses most of a theme.
+fn meter_colour(theme: &Theme, prefix: &str, fraction: f64) -> Color {
+    let key = if fraction >= 0.9 {
+        format!("{prefix}_end")
+    } else if fraction >= 0.6 {
+        format!("{prefix}_mid")
+    } else {
+        format!("{prefix}_start")
+    };
+    theme.color(&key)
+}
+
 fn focus_block<'a>(panel: Panel, theme: &Theme, box_key: &str, app: &AppState) -> Block<'a> {
     let focused = app.focus == Some(panel);
     let title = if focused {
@@ -440,7 +530,7 @@ fn draw_reader(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &
 
     let pct = (reader.fraction.clamp(0.0, 1.0) * 100.0) as u16;
     let gauge = Gauge::default()
-        .gauge_style(Style::default().fg(theme.color("title")))
+        .gauge_style(Style::default().fg(meter_colour(theme, "cpu", reader.fraction)))
         .percent(pct)
         .label(format!("{pct:.1}% of {}ms budget", reader.budget_ns / 1_000_000));
 
@@ -475,7 +565,7 @@ fn draw_reader(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &
         // the graph from a wiggle into a judgement: everything above the dots is
         // over budget.
         frame.render_widget(
-            Sparkline::new(&cpu_series)
+            Sparkline::new(&cpu_series).symbol(app.symbol)
                 .bounds(0.0, 1.25)
                 .marker(1.0, Style::default().fg(theme.color("temp_end")))
                 .style(Style::default().fg(theme.color("cpu_box"))),
@@ -488,7 +578,7 @@ fn draw_reader(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &
         // only shown when there is room for both.
         if spark_h >= 3 && inner.height >= 18 {
             frame.render_widget(
-                Sparkline::new(&latency_series)
+                Sparkline::new(&latency_series).symbol(app.symbol)
                     .bounds(0.0, cutoff_ms.max(1.0) * 1.25)
                     .marker(cutoff_ms, Style::default().fg(theme.color("temp_end")))
                     .style(Style::default().fg(theme.color("net_box"))),
@@ -540,7 +630,7 @@ fn draw_siphon(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), rows[0]);
         let series = feed.series(|s| s.siphon_units);
         frame.render_widget(
-            Sparkline::new(&series)
+            Sparkline::new(&series).symbol(app.symbol)
                 .style(Style::default().fg(theme.color("cpu_box"))),
             rows[1],
         );
@@ -653,7 +743,7 @@ fn draw_fabric(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), rows[0]);
         let series = feed.series(|s| s.fabric);
         frame.render_widget(
-            Sparkline::new(&series)
+            Sparkline::new(&series).symbol(app.symbol)
                 .style(Style::default().fg(theme.color("net_box"))),
             rows[1],
         );
@@ -667,30 +757,88 @@ fn draw_npc(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &App
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    // A row of overhead history above the class list. The daemon's own share of
+    // the machine is the one number that says whether this monitor is the problem
+    // it is watching for, and a single reading cannot show a trend.
+    let split = if inner.height >= 8 {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(2), Constraint::Min(4)])
+            .split(inner);
+        let series = feed.series(|s| s.overhead);
+        frame.render_widget(
+            Sparkline::new(&series).symbol(app.symbol)
+                .bounds(0.0, 1.0)
+                .marker(1.0, Style::default().fg(theme.color("temp_end")))
+                .style(Style::default().fg(theme.color("title"))),
+            rows[0],
+        );
+        rows[1]
+    } else {
+        inner
+    };
+
     let items: Vec<ListItem> = match &feed.bundle {
         Some(b) => {
             let mut rows: Vec<_> = b.classes.iter().collect();
-            rows.sort_by_key(|(name, _)| (*name).clone());
+            // Ordered by what the user asked for. The default is name so the list
+            // does not jump around as counts change; the alternatives are there for
+            // the two questions the list actually answers -- "what is busiest" and
+            // "what is admitted".
+            match app.sort_mode {
+                SortMode::Name => rows.sort_by_key(|(name, _)| (*name).clone()),
+                SortMode::Count => rows.sort_by_key(|(_, c)| std::cmp::Reverse(c.count)),
+                SortMode::Admitted => rows.sort_by_key(|(_, c)| (!c.admitted, c.count)),
+            }
             rows.into_iter()
                 .map(|(name, c)| {
-                    let mark = if c.admitted { "✓" } else { "·" };
+                    // The mark and the colour both carry the state: a green check
+                    // for admitted, a dim dot for not. btop++ colours its process
+                    // rows the same way, and the colour is what makes the list
+                    // readable at a glance rather than line by line.
+                    let (mark, style) = if c.admitted {
+                        ("✓", Style::default().fg(theme.color("process_start")))
+                    } else {
+                        ("·", Style::default().fg(theme.color("inactive_fg")))
+                    };
                     ListItem::new(format!(
                         "{mark} {name}  count={}  last={}  {}",
                         c.count, c.last_seen, c.cgroup
                     ))
+                    .style(style)
                 })
                 .collect()
         }
         None => vec![ListItem::new("no bundle")],
     };
     let list = List::new(items).style(Style::default().fg(theme.color("main_fg")));
-    frame.render_widget(list, inner);
+    frame.render_widget(list, split);
 }
 
 fn draw_vpower_box(frame: &mut Frame, area: Rect, feed: &Feed, theme: &Theme, app: &AppState) {
     let block = focus_block(Panel::Vpower, theme, "mem_box", app);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+
+    // A latency history above the probe result. The v-power question is whether
+    // moving work changes what the machine costs, and that is a comparison over
+    // time -- a single reading cannot answer it.
+    let split = if inner.height >= 9 {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(3), Constraint::Min(4)])
+            .split(inner);
+        let series = feed.series(|s| s.latency_ms);
+        frame.render_widget(
+            Sparkline::new(&series).symbol(app.symbol)
+                .style(Style::default().fg(theme.color("graph_text"))),
+            rows[0],
+        );
+        rows[1]
+    } else {
+        inner
+    };
+    let inner = split;
 
     let npc_line = match &feed.bundle {
         Some(b) => match &b.npc {

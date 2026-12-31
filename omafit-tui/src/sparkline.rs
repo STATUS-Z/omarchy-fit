@@ -26,6 +26,41 @@ const DOTS: [[u8; 4]; 2] = [
 
 const BRAILLE_BASE: u32 = 0x2800;
 
+/// Which glyph family a graph is drawn with.
+///
+/// btop++ offers four (braille, block, tty, none) because the right one depends on
+/// the terminal: braille needs a font with U+2800, block needs only box-drawing,
+/// tty needs nothing beyond ASCII, and `none` is for a user who wants the numbers
+/// without the noise. Offering one was leaving the other three unavailable on the
+/// terminals that need them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Symbol {
+    Braille,
+    Block,
+    Tty,
+    None,
+}
+
+impl Symbol {
+    pub fn next(self) -> Self {
+        match self {
+            Symbol::Braille => Symbol::Block,
+            Symbol::Block => Symbol::Tty,
+            Symbol::Tty => Symbol::None,
+            Symbol::None => Symbol::Braille,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Symbol::Braille => "braille",
+            Symbol::Block => "block",
+            Symbol::Tty => "tty",
+            Symbol::None => "none",
+        }
+    }
+}
+
 pub struct Sparkline<'a> {
     data: &'a [f32],
     /// Values are clamped into `[min, max]` before being placed. When `max` is
@@ -37,6 +72,7 @@ pub struct Sparkline<'a> {
     /// Draw a dashed line at this value, for "the budget" or "the cutoff".
     marker: Option<f32>,
     marker_style: Style,
+    symbol: Symbol,
 }
 
 impl<'a> Sparkline<'a> {
@@ -48,7 +84,14 @@ impl<'a> Sparkline<'a> {
             style: Style::default(),
             marker: None,
             marker_style: Style::default(),
+            symbol: Symbol::Braille,
         }
+    }
+
+    /// Choose the glyph family. See `Symbol` for why more than one exists.
+    pub fn symbol(mut self, symbol: Symbol) -> Self {
+        self.symbol = symbol;
+        self
     }
 
     pub fn bounds(mut self, min: f32, max: f32) -> Self {
@@ -95,6 +138,59 @@ impl Widget for Sparkline<'_> {
         if area.width == 0 || area.height == 0 {
             return;
         }
+        // The non-braille families are drawn by a simpler path: one glyph per
+        // sample column, height quantised to the cell row. Braille packs 2x4 dots
+        // into a cell, which is more resolution than those families have, so
+        // sharing the dot arithmetic would be pretending they are the same thing.
+        match self.symbol {
+            Symbol::Braille => self.render_braille(area, buf),
+            Symbol::Block => self.render_blocks(area, buf, &['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']),
+            Symbol::Tty => self.render_blocks(area, buf, &['_', '.', ':', '-', '=', '+', '*', '#']),
+            Symbol::None => {}
+        }
+    }
+}
+
+impl Sparkline<'_> {
+    /// One glyph per column, height read from an eight-step ramp.
+    fn render_blocks(self, area: Rect, buf: &mut Buffer, ramp: &[char; 8]) {
+        let (lo, hi) = self.range();
+        let span = (hi - lo).max(f32::EPSILON);
+        let cols = area.width as usize;
+        let start = self.data.len().saturating_sub(cols);
+        let visible = &self.data[start..];
+        let offset = cols.saturating_sub(visible.len());
+
+        for (i, value) in visible.iter().enumerate() {
+            let x = area.x + (offset + i) as u16;
+            if x >= area.x + area.width {
+                break;
+            }
+            let norm = ((value - lo) / span).clamp(0.0, 1.0);
+            let idx = ((norm * (ramp.len() - 1) as f32).round() as usize).min(ramp.len() - 1);
+            // Drawn on the bottom row of the plot, because a single glyph per column
+            // is a height reading, not a filled area.
+            let y = area.y + area.height - 1;
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_char(ramp[idx]).set_style(self.style);
+            }
+        }
+
+        // The marker is a horizontal rule on the row the value sits at.
+        if let Some(marker) = self.marker {
+            let norm = ((marker - lo) / span).clamp(0.0, 1.0);
+            let y = area.y + area.height - 1
+                - ((norm * (area.height.saturating_sub(1)) as f32).round() as u16)
+                    .min(area.height.saturating_sub(1));
+            for x in area.x..area.x + area.width {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_char('·').set_style(self.marker_style);
+                }
+            }
+        }
+    }
+
+    fn render_braille(self, area: Rect, buf: &mut Buffer) {
         let (lo, hi) = self.range();
         let span = (hi - lo).max(f32::EPSILON);
         let rows = area.height as usize;
