@@ -418,12 +418,17 @@ namespace Config {
 			std::error_code error;
 			if (const auto xdg_config_home = std::getenv("XDG_CONFIG_HOME"); xdg_config_home != nullptr) {
 				if (fs::exists(xdg_config_home, error)) {
-					config_dir = fs::path(xdg_config_home) / "btop";
+					// omafit2 keeps its own config directory. Sharing `btop` with the
+					// stock program meant a config written by either one changed the
+					// other: a stock run wrote `shown_boxes = "cpu mem net proc"` and
+					// silently switched the fabric box off in omafit2, with no error
+					// and no way to tell from the screen that a box was missing.
+					config_dir = fs::path(xdg_config_home) / "omafit2";
 				}
 			} else if (const auto home = std::getenv("HOME"); home != nullptr) {
 				error.clear();
 				if (fs::exists(home, error)) {
-					config_dir = fs::path(home) / ".config" / "btop";
+					config_dir = fs::path(home) / ".config" / "omafit2";
 				}
 				if (error) {
 					fmt::print(stderr, "\033[0;31mWarning: \033[0m{} could not be accessed: {}\n", config_dir.string(), error.message());

@@ -37,7 +37,10 @@ BarWidget {
   readonly property string bundlePath: stringSetting("bundlePath", "") === ""
     ? "/var/lib/omarchy-fit/bundle.json"
     : stringSetting("bundlePath", "")
-  readonly property string clickCommand: stringSetting("clickCommand", "omarchy-launch-or-focus-tui omafit")
+  // omafit2 is the successor UI: btop++ with the execution plane added. `omafit`
+  // remains installed as the fallback, and a user who prefers it can set
+  // clickCommand in shell.json.
+  readonly property string clickCommand: stringSetting("clickCommand", "omarchy-launch-or-focus-tui omafit2")
   readonly property bool showWhenStale: boolSetting("showWhenStale", true)
   readonly property string display: {
     var want = String(setting("display", "cat")).trim().toLowerCase()
@@ -230,7 +233,7 @@ BarWidget {
         .arg(Number(bundle.siphon.peers_after || 0)))
 
     if (boostFired) lines.push(qsTr("boost fired (CG)"))
-    if (clickCommand !== "") lines.push(qsTr("Left: open omafit"))
+    if (clickCommand !== "") lines.push(qsTr("Left: open omafit2"))
     return lines.join("\n")
   }
 
