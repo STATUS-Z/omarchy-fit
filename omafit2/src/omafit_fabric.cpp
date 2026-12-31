@@ -9,6 +9,7 @@
 #include "btop_theme.hpp"
 #include "btop_tools.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <deque>
 #include <string>
@@ -157,24 +158,25 @@ namespace Fabric {
 	}
 
 	int rows_for(int rows) {
-		// The machine panels need their own minimums first: at 80x24 cpu(8) +
-		// proc(10) + net(6) already spends the whole screen. Asking for a fabric box
-		// on top made `validBoxSizes` reject the entire layout, and startup fell back
-		// to the machine boxes with no error -- so the box vanished on exactly the
-		// terminal size btop++ is designed for.
+		// The box takes what is left after the machine panels, never a fixed slice.
 		//
-		// The rule is "what is left after the machine boxes", not "a share of the
-		// screen". Below 30 rows nothing is left.
-		if (rows < 30) return 0;
-		// 30-39 rows: seven lines, which is what the box needs to say the six things
-		// that matter -- freshness, reader name, reader meter, siphon, boost, deadline.
-		// Four lines was tried and it truncated the siphon and boost lines, so the box
-		// showed a title and a reader number and nothing else.
-		if (rows < 40) return 7;
-		// 40+: at most a quarter of the screen. The CPU box needs 40% to draw its graph
-		// at a readable height, and taking more than a quarter leaves the left third of
-		// the screen blank because the graph has nowhere to go.
-		return std::clamp(rows / 4, 7, 12);
+		// A fixed minimum is what made omafit2 refuse to draw entirely at 100x30: the
+		// machine panels need 24 rows, the box asked for 7, and `validBoxSizes` then
+		// rejected the whole layout -- so the screen showed "Terminal size too small
+		// ... Needed for current config: Height = 31" instead of the UI. One row short
+		// and nothing rendered at all.
+		//
+		// The machine panels' own minimums, from btop_draw.cpp: cpu 8, proc 10, net 6,
+		// mem 6. Cpu and proc are always present when this box is, so 24 is the floor
+		// before the fabric box gets a single row.
+		constexpr int machine_floor = 24;
+		const int spare = rows - machine_floor;
+		if (spare < 3) return 0;          // no room for a box worth drawing
+		if (spare < 7) return spare;      // whatever is left, down to three lines
+		// Plenty of room: at most a quarter of the screen. The CPU box needs 40% to
+		// draw its graph at a readable height, and taking more leaves the left third
+		// blank because the graph has nowhere to go.
+		return std::min(spare, std::clamp(rows / 4, 7, 12));
 	}
 
 	string draw(const Reading& r, bool force_redraw, bool data_same) {
