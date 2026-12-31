@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace Cpu {
 	struct cpu_info;
@@ -35,53 +36,150 @@ namespace Shared {
 
 namespace Fabric {
 
-	// One reading of the bundle. Every field is optional because the daemon may not
-	// have written that layer yet, and a missing measurement must read as missing
-	// rather than as zero -- a zero is a claim.
+	// One reading of the bundle, using the daemon's own vocabulary.
+	//
+	// Every label on screen has to be a word the bundle actually uses. An earlier
+	// version showed "reader / siphon / boost / overhead" and invented synonyms for
+	// fields that already have names, so a reader who knows the bundle could not
+	// recognise what was on screen. The field names below are the bundle's, not
+	// mine, and the box prints them as-is.
+	//
+	// Every field is optional because the daemon may not have written that layer
+	// yet, and a missing measurement must read as missing rather than as zero -- a
+	// zero is a claim about the machine.
 	struct Reading {
 		bool present = false;
 		std::string updated;
 		int age_seconds = -1;
 
-		// Reader: the daemon's own trace reader, against its window budget.
-		std::optional<long long> reader_cpu_ns;
-		std::optional<long long> reader_budget_ns;
-		std::optional<double> reader_fraction;
+		// ---- reader: the daemon's own trace reader, under F-049/F-050/F-053.
 		std::string reader_status;
 		std::string reader_cell;
+		std::optional<double> reader_fraction;
+		std::optional<long long> reader_cpu_ns;
+		std::optional<long long> reader_budget_ns;
+		std::optional<long long> reader_budget_rate_ns;
+		std::optional<double> reader_window_s;
+		std::optional<long long> reader_cutoff_ns;
+		std::optional<long long> reader_latency_ns;
+		std::optional<double> reader_log_loss;
 		std::optional<long long> reader_processed;
+		std::optional<long long> reader_n_max;
+		std::string reader_loss;     // "0" or the bottom sentinel
+		std::optional<long long> reader_retry;
+		std::string reader_selected;
 		std::string reader_reason;
+		std::optional<long long> reader_rejected;  // count of refused candidates
 
-		// Siphon: the transport that moves critical work into the fabric.
+		// ---- siphon: the transport that moves critical work into the fabric.
 		std::string siphon_status;
-		std::optional<double> siphon_sent;
+		std::optional<bool> siphon_ok;
 		std::string siphon_cell;
+		std::optional<double> siphon_units;
+		std::optional<double> siphon_sent;
+		std::optional<long long> siphon_refused;
+		std::optional<long long> siphon_peers_before;
+		std::optional<long long> siphon_peers_after;
+		std::optional<double> siphon_capacity_before;
+		std::optional<double> siphon_capacity_after;
 		std::string siphon_reason;
 
-		// Boost: whether the model claims growth, and whether it was observed.
+		// ---- boost: whether the model claims growth, and whether it was observed.
 		std::string boost_status;
-		std::optional<double> boost_total;
 		std::optional<bool> boost_autocatalytic;
+		std::optional<bool> boost_cap_imposed;
+		std::optional<double> boost_displaced;
+		std::optional<double> boost_fabric_growth;
+		std::optional<double> boost_sustain_threshold;
+		std::optional<double> boost_rate_total;
+		std::optional<double> boost_rate_fabric;
+		std::optional<double> boost_rate_local;
 		std::string boost_reason;
 
-		// Fabric: the capacity the model says is usable before tau_2.
+		// ---- fabric: the capacity the model says is usable before tau_2.
 		std::optional<double> fabric_usable;
 		std::optional<long long> fabric_peers;
 		std::optional<bool> fabric_reachable;
+		std::string fabric_backend;
 
-		// Deadline and resource: what the machine was asked to meet.
+		// ---- deadline: what the machine was asked to meet.
+		std::optional<long long> deadline_t2_ns;
 		std::optional<long long> deadline_tasks;
 		std::optional<long long> deadline_misses;
-		std::optional<double> resource_units;
+		std::optional<long long> deadline_worst_ns;
 
-		// Self-overhead: the daemon's share of the machine against its bound.
+		// ---- resource: the provider behind the capacity.
+		std::string resource_kind;
+		std::string resource_provider;
+		std::optional<double> resource_units;
+		std::optional<bool> resource_reachable;
+
+		// ---- npc: the identity map.
+		std::optional<long long> npc_generation;
+		std::optional<long long> npc_resident;
+		std::optional<long long> npc_retired;
+		std::optional<bool> npc_pinned;
+
+		// ---- alignment_distribution: the cell ledger.
+		std::string align_last_cell;
+		std::optional<long long> align_total;
+		std::optional<bool> align_gate;
+
+		// ---- self_overhead: the daemon's share of the machine against its bound.
 		std::optional<double> overhead_ratio;
 		std::optional<double> overhead_bound;
+		std::optional<bool> overhead_gate;
+		std::optional<double> overhead_daemon_s;
 
-		// The daemon's own counters.
+		// ---- counters: the daemon's own instrumentation.
 		std::optional<long long> switches;
 		std::optional<double> predict_hit_rate;
+		std::optional<long long> predict_tables;
+		std::optional<double> coupling_density;
+		std::optional<long long> coupling_edges;
 		std::optional<double> hot_mb;
+		std::optional<double> cold_mb;
+		std::optional<long long> prestage_issued;
+
+		// ---- scalar and list fields the bundle publishes at the top level.
+		std::optional<long long> k_pi;
+		std::string scheduler_backend;
+		std::optional<bool> feed;
+		std::string foreground;
+		std::string foreground_class;
+		std::string transport_scope;
+		std::vector<std::string> ceiling;
+		std::optional<long long> ceiling_total;
+		std::vector<std::string> active_failure_modes;
+
+		// ---- plane_reasons: why a plane did not run, in the daemon's words.
+		std::string reason_siphon;
+		std::string reason_npc;
+		std::string reason_negotiation;
+		std::string reason_thermal;
+		std::string reason_self_overhead;
+		std::string reason_scheduler;
+
+		// ---- induction: the deadline-induction profile.
+		std::optional<long long> induction_p50_ns;
+		std::optional<long long> induction_p95_ns;
+		std::optional<long long> induction_p99_ns;
+		std::optional<long long> induction_misses;
+
+		// ---- nas: the genome search.
+		std::optional<long long> nas_generations;
+		std::optional<long long> nas_evaluated;
+		std::optional<double> nas_best_fitness;
+
+		// ---- energy_per_class: whether energy was measured or only shares.
+		std::optional<bool> energy_ok;
+		std::optional<double> energy_package_j;
+		std::string energy_reason;
+
+		// ---- upgrade_state: whether a package upgrade is in progress.
+		std::string upgrade_phase;
+		std::optional<bool> upgrade_paused;
+		std::optional<bool> upgrade_skew;
 
 		// v-power: the probe's verdict, when one has been run.
 		std::string vpower_status;

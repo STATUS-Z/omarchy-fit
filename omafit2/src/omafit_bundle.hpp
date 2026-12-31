@@ -21,6 +21,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Bundle {
 
@@ -44,10 +45,14 @@ namespace Bundle {
 	std::optional<bool> boolean(std::string_view object, std::string_view key);
 	std::optional<std::string> text(std::string_view object, std::string_view key);
 
+	// The string elements of a JSON array, e.g. `"ceiling": ["fs-mm", "mm-security"]`.
+	// Returns an empty vector when the key is absent or is not an array, so a caller
+	// can distinguish "no list" from "an empty list" by checking presence first.
+	std::vector<std::string> string_list(std::string_view object, std::string_view key);
+
 	// Read a whole file. Returns nullopt when it cannot be opened, which the caller
 	// reports as "no bundle" rather than as an empty one.
 	std::optional<std::string> read_file(const std::string& path);
-
 	// Seconds since the bundle's own `updated` stamp, or -1 when absent or
 	// unparsable. Taken from the document rather than the file's mtime because a
 	// daemon that stopped ticking leaves a fresh mtime only if something else

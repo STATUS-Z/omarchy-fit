@@ -89,15 +89,18 @@ using namespace std::chrono_literals;
 using namespace std::literals;
 
 namespace Global {
+	// The menu banner. Upstream spells "btop++" here, which rendered as a logo for a
+	// program the user is not running. This is omafit 2.0: btop++ with the execution
+	// plane, so the banner names it.
 	const vector<array<string, 2>> Banner_src = {
-		{"#E62525", "██████╗ ████████╗ ██████╗ ██████╗"},
-		{"#CD2121", "██╔══██╗╚══██╔══╝██╔═══██╗██╔══██╗   ██╗    ██╗"},
-		{"#B31D1D", "██████╔╝   ██║   ██║   ██║██████╔╝ ██████╗██████╗"},
-		{"#9A1919", "██╔══██╗   ██║   ██║   ██║██╔═══╝  ╚═██╔═╝╚═██╔═╝"},
-		{"#801414", "██████╔╝   ██║   ╚██████╔╝██║        ╚═╝    ╚═╝"},
-		{"#000000", "╚═════╝    ╚═╝    ╚═════╝ ╚═╝"},
+		{"#E62525", "                 ██████╗ ███╗   ███╗ █████╗ ███████╗██╗████████╗"},
+		{"#CD2121", "                ██╔═══██╗████╗ ████║██╔══██╗██╔════╝██║╚══██╔══╝"},
+		{"#B31D1D", "                ██║   ██║██╔████╔██║███████║█████╗  ██║   ██║   "},
+		{"#9A1919", "                ██║   ██║██║╚██╔╝██║██╔══██║██╔══╝  ██║   ██║   "},
+		{"#801414", "                ╚██████╔╝██║ ╚═╝ ██║██║  ██║██║     ██║   ██║   "},
+		{"#000000", "                 ╚═════╝ ╚═╝     ╚═╝╚═╝  ╚═╝╚═╝     ╚═╝   ╚═╝   "},
 	};
-	const string Version = "1.4.8";
+	const string Version = "2.0";
 
 	int coreCount;
 	string overlay;

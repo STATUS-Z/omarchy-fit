@@ -179,6 +179,39 @@ namespace Bundle {
 		return out;
 	}
 
+	std::vector<std::string> string_list(std::string_view object, std::string_view key) {
+		std::vector<std::string> out;
+		const auto v = raw_value(object, key);
+		if (not v or v->empty() or (*v)[0] != '[') return out;
+
+		// Walk the array and take every quoted string. Nested objects are skipped by
+		// tracking brace depth, because the bundle's arrays are flat but a future one
+		// might not be, and a parser that silently reads nested keys as elements would
+		// report a class name that is really a field name.
+		int depth = 0;
+		bool in_string = false;
+		bool escaped = false;
+		std::string current;
+		for (const char ch : *v) {
+			if (in_string) {
+				if (escaped) { current.push_back(ch); escaped = false; continue; }
+				if (ch == '\\') { escaped = true; continue; }
+				if (ch == '"') {
+					if (depth == 1) out.push_back(current);
+					current.clear();
+					in_string = false;
+					continue;
+				}
+				current.push_back(ch);
+				continue;
+			}
+			if (ch == '"') { in_string = true; continue; }
+			if (ch == '{' or ch == '[') ++depth;
+			else if (ch == '}' or ch == ']') --depth;
+		}
+		return out;
+	}
+
 	std::optional<std::string> read_file(const std::string& path) {
 		std::ifstream in(path, std::ios::binary);
 		if (not in) return std::nullopt;

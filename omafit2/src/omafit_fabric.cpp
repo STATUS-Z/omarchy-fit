@@ -143,50 +143,175 @@ namespace Fabric {
 			r.age_seconds = Bundle::age_seconds(*upd);
 		}
 
+		// ---- reader
 		if (const auto o = Bundle::sub_object(*doc, "reader")) {
-			r.reader_cpu_ns = Bundle::integer(*o, "cpu_ns");
-			r.reader_budget_ns = Bundle::integer(*o, "budget_ns");
-			r.reader_fraction = Bundle::number(*o, "fraction");
 			r.reader_status = Bundle::text(*o, "status").value_or("");
 			r.reader_cell = Bundle::text(*o, "cell").value_or("");
+			r.reader_fraction = Bundle::number(*o, "fraction");
+			r.reader_cpu_ns = Bundle::integer(*o, "cpu_ns");
+			r.reader_budget_ns = Bundle::integer(*o, "budget_ns");
+			r.reader_budget_rate_ns = Bundle::integer(*o, "budget_rate_ns");
+			r.reader_window_s = Bundle::number(*o, "window_s");
+			r.reader_cutoff_ns = Bundle::integer(*o, "cutoff_ns");
+			r.reader_latency_ns = Bundle::integer(*o, "latency_ns");
+			r.reader_log_loss = Bundle::number(*o, "log_loss");
 			r.reader_processed = Bundle::integer(*o, "processed");
+			r.reader_n_max = Bundle::integer(*o, "n_max");
+			r.reader_loss = Bundle::text(*o, "loss").value_or("");
+			r.reader_retry = Bundle::integer(*o, "retry");
+			r.reader_selected = Bundle::text(*o, "selected").value_or("");
 			r.reader_reason = Bundle::text(*o, "reason").value_or("");
+			if (const auto rej = Bundle::sub_object(*o, "rejected")) {
+				// `rejected` is a map of candidate -> reason; the count is what fits on a line.
+				long long n = 0;
+				for (size_t i = 0; i < rej->size(); ++i) if ((*rej)[i] == '"') { ++n; break; }
+				r.reader_rejected = static_cast<long long>(
+					std::count(rej->begin(), rej->end(), ':')) ;
+			}
 		}
+
+		// ---- siphon
 		if (const auto o = Bundle::sub_object(*doc, "siphon")) {
 			r.siphon_status = Bundle::text(*o, "status").value_or("");
-			r.siphon_sent = Bundle::number(*o, "sent_units");
+			r.siphon_ok = Bundle::boolean(*o, "ok");
 			r.siphon_cell = Bundle::text(*o, "cell").value_or("");
+			r.siphon_units = Bundle::number(*o, "units");
+			r.siphon_sent = Bundle::number(*o, "sent_units");
+			r.siphon_refused = Bundle::integer(*o, "refused");
+			r.siphon_peers_before = Bundle::integer(*o, "peers_before");
+			r.siphon_peers_after = Bundle::integer(*o, "peers_after");
+			r.siphon_capacity_before = Bundle::number(*o, "capacity_before");
+			r.siphon_capacity_after = Bundle::number(*o, "capacity_after");
 			r.siphon_reason = Bundle::text(*o, "reason").value_or("");
 		}
+
+		// ---- boost
 		if (const auto o = Bundle::sub_object(*doc, "boost")) {
 			r.boost_status = Bundle::text(*o, "status").value_or("");
 			r.boost_autocatalytic = Bundle::boolean(*o, "autocatalytic");
+			r.boost_cap_imposed = Bundle::boolean(*o, "cap_imposed");
+			r.boost_displaced = Bundle::number(*o, "displaced");
+			r.boost_fabric_growth = Bundle::number(*o, "fabric_growth");
+			r.boost_sustain_threshold = Bundle::number(*o, "sustain_threshold");
 			r.boost_reason = Bundle::text(*o, "reason").value_or("");
 			if (const auto rate = Bundle::sub_object(*o, "rate")) {
-				r.boost_total = Bundle::number(*rate, "total");
+				r.boost_rate_total = Bundle::number(*rate, "total");
+				r.boost_rate_fabric = Bundle::number(*rate, "fabric");
+				r.boost_rate_local = Bundle::number(*rate, "local");
 			}
 		}
+
+		// ---- fabric
 		if (const auto o = Bundle::sub_object(*doc, "fabric")) {
 			r.fabric_usable = Bundle::number(*o, "usable");
 			r.fabric_peers = Bundle::integer(*o, "peers");
 			r.fabric_reachable = Bundle::boolean(*o, "reachable");
+			r.fabric_backend = Bundle::text(*o, "backend").value_or("");
 		}
+
+		// ---- deadline
 		if (const auto o = Bundle::sub_object(*doc, "deadline")) {
+			r.deadline_t2_ns = Bundle::integer(*o, "t2_ns");
 			r.deadline_tasks = Bundle::integer(*o, "tasks");
 			r.deadline_misses = Bundle::integer(*o, "misses");
+			r.deadline_worst_ns = Bundle::integer(*o, "worst_latency_ns");
 		}
+
+		// ---- resource
 		if (const auto o = Bundle::sub_object(*doc, "resource")) {
+			r.resource_kind = Bundle::text(*o, "kind").value_or("");
+			r.resource_provider = Bundle::text(*o, "provider").value_or("");
 			r.resource_units = Bundle::number(*o, "units");
+			r.resource_reachable = Bundle::boolean(*o, "reachable");
 		}
+
+		// ---- npc
+		if (const auto o = Bundle::sub_object(*doc, "npc")) {
+			r.npc_generation = Bundle::integer(*o, "generation");
+			r.npc_resident = Bundle::integer(*o, "resident");
+			r.npc_retired = Bundle::integer(*o, "retired");
+			r.npc_pinned = Bundle::boolean(*o, "pinned");
+		}
+
+		// ---- alignment_distribution
+		if (const auto o = Bundle::sub_object(*doc, "alignment_distribution")) {
+			r.align_last_cell = Bundle::text(*o, "last_cell").value_or("");
+			r.align_total = Bundle::integer(*o, "total");
+			r.align_gate = Bundle::boolean(*o, "gate");
+		}
+
+		// ---- self_overhead
 		if (const auto o = Bundle::sub_object(*doc, "self_overhead")) {
 			r.overhead_ratio = Bundle::number(*o, "ratio");
 			r.overhead_bound = Bundle::number(*o, "bound");
+			r.overhead_gate = Bundle::boolean(*o, "gate");
+			r.overhead_daemon_s = Bundle::number(*o, "daemon_s");
 		}
+
+		// ---- counters
 		if (const auto o = Bundle::sub_object(*doc, "counters")) {
 			r.switches = Bundle::integer(*o, "switches");
 			r.predict_hit_rate = Bundle::number(*o, "predict_hit_rate");
+			r.predict_tables = Bundle::integer(*o, "predict_tables");
+			r.coupling_density = Bundle::number(*o, "coupling_density");
+			r.coupling_edges = Bundle::integer(*o, "coupling_edges");
 			r.hot_mb = Bundle::number(*o, "hot_mb");
+			r.cold_mb = Bundle::number(*o, "cold_mb");
+			if (const auto pre = Bundle::sub_object(*o, "prestage")) {
+				r.prestage_issued = Bundle::integer(*pre, "issued");
+			}
 		}
+
+		// ---- scalars and lists
+		r.k_pi = Bundle::integer(*doc, "k_pi");
+		r.scheduler_backend = Bundle::text(*doc, "scheduler_backend").value_or("");
+		r.feed = Bundle::boolean(*doc, "feed");
+		r.foreground = Bundle::text(*doc, "foreground").value_or("");
+		r.foreground_class = Bundle::text(*doc, "foreground_class").value_or("");
+		r.transport_scope = Bundle::text(*doc, "transport_scope").value_or("");
+		r.ceiling = Bundle::string_list(*doc, "ceiling");
+		r.ceiling_total = static_cast<long long>(r.ceiling.size());
+		r.active_failure_modes = Bundle::string_list(*doc, "active_failure_modes");
+
+		// ---- plane_reasons
+		if (const auto o = Bundle::sub_object(*doc, "plane_reasons")) {
+			r.reason_siphon = Bundle::text(*o, "siphon").value_or("");
+			r.reason_npc = Bundle::text(*o, "npc").value_or("");
+			r.reason_negotiation = Bundle::text(*o, "negotiation").value_or("");
+			r.reason_thermal = Bundle::text(*o, "thermal").value_or("");
+			r.reason_self_overhead = Bundle::text(*o, "self_overhead").value_or("");
+			r.reason_scheduler = Bundle::text(*o, "scheduler_backend").value_or("");
+		}
+
+		// ---- induction
+		if (const auto o = Bundle::sub_object(*doc, "induction")) {
+			r.induction_p50_ns = Bundle::integer(*o, "p50_ns");
+			r.induction_p95_ns = Bundle::integer(*o, "p95_ns");
+			r.induction_p99_ns = Bundle::integer(*o, "p99_ns");
+			r.induction_misses = Bundle::integer(*o, "misses");
+		}
+
+		// ---- nas
+		if (const auto o = Bundle::sub_object(*doc, "nas")) {
+			r.nas_generations = Bundle::integer(*o, "generations");
+			r.nas_evaluated = Bundle::integer(*o, "evaluated");
+			r.nas_best_fitness = Bundle::number(*o, "best_fitness");
+		}
+
+		// ---- energy_per_class
+		if (const auto o = Bundle::sub_object(*doc, "energy_per_class")) {
+			r.energy_ok = Bundle::boolean(*o, "ok");
+			r.energy_package_j = Bundle::number(*o, "package_j");
+			r.energy_reason = Bundle::text(*o, "reason").value_or("");
+		}
+
+		// ---- upgrade_state
+		if (const auto o = Bundle::sub_object(*doc, "upgrade_state")) {
+			r.upgrade_phase = Bundle::text(*o, "phase").value_or("");
+			r.upgrade_paused = Bundle::boolean(*o, "paused");
+			r.upgrade_skew = Bundle::boolean(*o, "skew");
+		}
+
 		return r;
 	}
 
@@ -210,8 +335,8 @@ namespace Fabric {
 				static_cast<double>(*r.reader_cpu_ns) / static_cast<double>(*r.reader_budget_ns));
 		}
 		push(fabric_history, r.fabric_usable);
-		push(siphon_history, r.siphon_sent);
-		push(boost_history, r.boost_total);
+		push(siphon_history, r.siphon_units);
+		push(boost_history, r.boost_rate_total);
 		push(overhead_history, r.overhead_ratio);
 		if (r.deadline_misses) {
 			push(deadline_history, static_cast<double>(*r.deadline_misses));
@@ -228,35 +353,22 @@ namespace Fabric {
 	}
 
 	int rows_for(int rows) {
-		// The box takes what is left after the machine panels, never a fixed slice.
+		// The execution plane is the subject of this program, so it takes a real share
+		// of the screen rather than a strip at the bottom. The bundle publishes far
+		// more than fits in seven lines: reader alone has status, cell, loss, retry,
+		// n_max, budget, rate, window, cutoff, latency, log_loss, processed, selected
+		// and rejected. At eleven rows the last of those were clipped mid-word.
 		//
-		// A fixed minimum is what made omafit2 refuse to draw entirely at 100x30: the
-		// machine panels need 24 rows, the box asked for 7, and `validBoxSizes` then
-		// rejected the whole layout -- so the screen showed "Terminal size too small
-		// ... Needed for current config: Height = 31" instead of the UI. One row short
-		// and nothing rendered at all.
-		//
-		// The machine panels' own minimums, from btop_draw.cpp: cpu 8, proc 10, net 6,
-		// mem 6. Cpu and proc are always present when this box is, so 24 is the floor
-		// before the fabric box gets a single row.
+		// The machine panels need 24 rows at their own minimums; above that the plane
+		// takes 40% of the screen, which is what makes the two views comparable rather
+		// than one being a footnote to the other.
 		constexpr int machine_floor = 24;
+		constexpr int min_plane = 11;
 		const int spare = rows - machine_floor;
-		// The box's own content is seven lines plus two border rows, so nine is what it
-		// needs to say everything it knows. Giving it fewer made the coverage check
-		// fail: `usable` and `peers` were drawn past the bottom border and clipped, so
-		// two measured fields appeared on no screen at all.
-		//
-		// Nine is the *content* height. The caller draws a border above and below, so
-		// the box occupies eleven rows; asking for nine total gave ten and the last two
-		// lines fell outside, which is why the fabric line vanished again after the
-		// sparklines were added.
-		constexpr int content_rows = 11;
-		if (spare < 4) return 0;              // no room for a box worth drawing
-		if (spare < content_rows) return spare;  // whatever is left, down to four
-		// Plenty of room: at most a quarter of the screen. The CPU box needs 40% to
-		// draw its graph at a readable height, and taking more leaves the left third
-		// blank because the graph has nowhere to go.
-		return std::min(spare, std::clamp(rows / 4, content_rows, 14));
+		if (spare < 4) return 0;
+		if (spare < min_plane) return spare;
+		// 40% of the screen, capped so the machine panels keep enough for their graphs.
+		return std::min(spare, std::max(min_plane, static_cast<int>(rows * 40 / 100)));
 	}
 
 	string draw(const Reading& r, bool force_redraw, bool data_same) {
@@ -279,177 +391,356 @@ namespace Fabric {
 	}
 
 	string draw_guarded(const Reading& r) {
-
-		// The box is drawn once and the interior is repainted each tick, which is
-		// what every other btop++ box does: redrawing the frame every time is a lot
-		// of escape traffic for no visible change.
+		// The box is drawn once and the interior is repainted each tick, which is what
+		// every other btop++ box does: redrawing the frame every time is a lot of
+		// escape traffic for no visible change.
 		if (redraw or box.empty()) {
-			box = Draw::createBox(x, y, width, height, colour("proc_box"), true, "fabric", "", 0);
+			box = Draw::createBox(x, y, width, height, colour("proc_box"), true,
+				"omarchy-fit", "", 0);
 			redraw = false;
 		}
 
 		string out = box;
 
 		if (not r.present) {
-			out += Mv::to(y + 2, x + 2) + colour("inactive_fg")
-				+ "no bundle" + Fx::reset;
+			out += Mv::to(y + 2, x + 2) + colour("temp_end") + "no bundle" + Fx::reset;
 			out += Mv::to(y + 3, x + 2) + colour("inactive_fg")
 				+ fit(r.vpower_reason, width - 4) + Fx::reset;
 			return out;
 		}
 
 		const int inner = width - 4;
+		// One row is reserved for the reason at the bottom, so the field rows cannot
+		// consume it and leave the reason overwriting the border.
+		const int last = y + height - 3;
 		int row = y + 1;
-		const auto at = [&](const int r_) { return Mv::to(r_, x + 2); };
+		const auto at = [&](const int rr) { return Mv::to(rr, x + 2); };
 
-		// -- freshness. A stale bundle is the single most important thing to say,
-		// because every number below it is then a historical claim.
-		//
-		// The threshold is three daemon ticks, not a minute. The daemon writes every
-		// 2 s, so anything past ~6 s means it has stopped -- and at 60 s the box
-		// reported "LIVE 4s ago" with the service stopped, which is the exact failure
-		// this label exists to prevent: numbers presented as current when nothing is
-		// measuring.
+		// Two columns when the box is wide enough, one otherwise. The bundle publishes
+		// far more than fits in a single column, and a monitor that silently drops
+		// half its fields is the failure this whole box exists to avoid.
+		const bool two_col = inner >= 76;
+		const int col_w = two_col ? inner / 2 : inner;
+		int col = 0;
+		const auto next = [&]() {
+			if (two_col and col == 0) { col = 1; row = y + 1; return; }
+			col = 0;
+			++row;
+		};
+		const auto line_at = [&](const int rr, const int cc) {
+			return Mv::to(rr, x + 2 + cc * col_w);
+		};
+		// A labelled value in the bundle's own vocabulary: `name` is the JSON key.
+		const auto kv = [&](const string& name, const string& value, const string& color) {
+			if (row > last) return;
+			out += line_at(row, col) + colour("inactive_fg") + name + ": " + Fx::reset
+				+ colour(color) + value + Fx::reset;
+			next();
+		};
+		const auto kv_if = [&](const std::optional<double>& v, const string& name,
+		                       const string& fmt_spec) {
+			if (v) kv(name, fmt::format(fmt::runtime(fmt_spec), *v), "main_fg");
+		};
+
+		// ---- freshness and the machine's own identity. The first line is the one
+		// that decides whether anything below it is a measurement or a memory.
 		{
 			constexpr int kStaleAfterSeconds = 6;
 			const bool stale = r.age_seconds < 0 or r.age_seconds > kStaleAfterSeconds;
-			const string state = stale ? "STALE" : "LIVE";
-			const string color = stale ? colour("temp_end") : colour("cpu_start");
-			out += at(row) + color + Fx::b + state + Fx::ub;
+			out += at(row) + (stale ? colour("temp_end") : colour("cpu_start"))
+				+ Fx::b + (stale ? "STALE" : "LIVE") + Fx::ub + Fx::reset;
 			if (r.age_seconds >= 0)
-				out += colour("inactive_fg") + fmt::format("  {}s ago", r.age_seconds);
-			out += Fx::reset;
+				out += colour("inactive_fg") + fmt::format("  {}s", r.age_seconds) + Fx::reset;
+			if (not r.foreground.empty())
+				out += colour("inactive_fg") + "  foreground: " + Fx::reset
+					+ colour("main_fg") + r.foreground + Fx::reset;
+			if (not r.foreground_class.empty())
+				out += colour("inactive_fg") + " (" + r.foreground_class + ")" + Fx::reset;
+			if (r.k_pi)
+				out += colour("inactive_fg") + fmt::format("  k_pi: {}", *r.k_pi) + Fx::reset;
+			if (not r.scheduler_backend.empty())
+				out += colour("inactive_fg") + "  scheduler: " + Fx::reset
+					+ colour("main_fg") + fit(r.scheduler_backend, 24) + Fx::reset;
 			++row;
 		}
 
-		// -- reader: the daemon's own cost, against its budget. This is the number
-		// the whole project is about, so it gets the bar.
+		// ---- reader, in the daemon's terms: status, cell, the F-049/F-050 pair, and
+		// the window the numbers were measured over.
+		if (not r.reader_status.empty()) {
+			const string cell_color = r.reader_cell == "LG" ? colour("cpu_start")
+				: r.reader_cell == "LN" ? colour("temp_mid") : colour("temp_end");
+			out += at(row) + colour("main_fg") + "reader" + Fx::reset
+				+ "  status: " + colour("main_fg") + r.reader_status + Fx::reset
+				+ "  cell: " + cell_color + r.reader_cell + Fx::reset;
+			if (not r.reader_loss.empty())
+				out += "  loss: " + colour("main_fg") + r.reader_loss + Fx::reset;
+			if (r.reader_retry)
+				out += "  retry: " + colour("main_fg") + fmt::format("{}", *r.reader_retry) + Fx::reset;
+			if (r.reader_n_max)
+				out += "  n_max: " + colour("main_fg") + fmt::format("{}", *r.reader_n_max) + Fx::reset;
+			++row;
+		}
+		// The budget, and the bar that makes the fraction readable without arithmetic.
 		if (r.reader_cpu_ns and r.reader_budget_ns and *r.reader_budget_ns > 0) {
-			const double frac = static_cast<double>(*r.reader_cpu_ns) / static_cast<double>(*r.reader_budget_ns);
+			const double frac = static_cast<double>(*r.reader_cpu_ns)
+				/ static_cast<double>(*r.reader_budget_ns);
 			const string color = frac >= 1.0 ? colour("temp_end")
 				: frac >= 0.8 ? colour("temp_mid") : colour("cpu_start");
-				out += at(row) + colour("main_fg") + "reader" + Fx::reset
-					+ colour("inactive_fg") + " " + ms_or_s(static_cast<double>(*r.reader_cpu_ns))
-					+ " of " + ms_or_s(static_cast<double>(*r.reader_budget_ns)) + Fx::reset;
-				// The cell is the alignment verdict, and it belongs on the reader line
-				// because the reader is what earns it. It was in the bundle and on no
-				// screen.
-				if (not r.reader_cell.empty())
-					out += colour("hi_fg") + "  " + r.reader_cell + Fx::reset;
+			out += at(row) + colour("inactive_fg") + "  cpu_ns: " + Fx::reset
+				+ colour("main_fg") + ms_or_s(static_cast<double>(*r.reader_cpu_ns)) + Fx::reset
+				+ colour("inactive_fg") + "  budget_ns: " + Fx::reset
+				+ colour("main_fg") + ms_or_s(static_cast<double>(*r.reader_budget_ns)) + Fx::reset;
+			if (r.reader_budget_rate_ns)
+				out += colour("inactive_fg") + " (rate " + ms_or_s(static_cast<double>(*r.reader_budget_rate_ns))
+					+ "/s)" + Fx::reset;
+			if (r.reader_window_s)
+				out += colour("inactive_fg") + fmt::format("  window: {:.1f}s", *r.reader_window_s) + Fx::reset;
+			++row;
+			if (row <= last) {
+				out += at(row) + meter(frac, std::max(8, std::min(inner - 24, 60)), color)
+					+ colour("main_fg") + fmt::format("  fraction: {:.3f}", frac) + Fx::reset;
+				if (r.reader_cutoff_ns)
+					out += colour("inactive_fg") + "  cutoff_ns: " + Fx::reset
+						+ colour("main_fg") + ms_or_s(static_cast<double>(*r.reader_cutoff_ns)) + Fx::reset;
+				if (r.reader_latency_ns)
+					out += colour("inactive_fg") + "  latency_ns: " + Fx::reset
+						+ colour("main_fg") + ms_or_s(static_cast<double>(*r.reader_latency_ns)) + Fx::reset;
 				++row;
-			out += at(row) + meter(frac, std::max(8, inner - 12), color)
-				+ colour("main_fg") + fmt::format(" {:>5.1f}%", frac * 100.0) + Fx::reset;
+			}
+		}
+		if (r.reader_processed or r.reader_log_loss or r.reader_rejected) {
+			out += at(row) + colour("inactive_fg") + "  processed: " + Fx::reset;
+			if (r.reader_processed) out += colour("main_fg") + fmt::format("{}", *r.reader_processed) + Fx::reset;
+			if (r.reader_log_loss)
+				out += colour("inactive_fg") + "  log_loss: " + Fx::reset
+					+ colour("main_fg") + fmt::format("{:.4f}", *r.reader_log_loss) + Fx::reset;
+			if (r.reader_rejected)
+				out += colour("inactive_fg") + fmt::format("  rejected: {}", *r.reader_rejected) + Fx::reset;
 			++row;
 		}
-		else {
-			out += at(row) + colour("inactive_fg") + "reader unmeasured" + Fx::reset;
+		if (not r.reader_selected.empty() and row <= last) {
+			out += at(row) + colour("inactive_fg") + "  selected: " + Fx::reset
+				+ colour("main_fg") + fit(r.reader_selected, inner - 12) + Fx::reset;
 			++row;
 		}
 
-		// -- siphon and boost, side by side on one line each. These are the two
-		// paths that move work; one transports, one claims growth.
+		// ---- siphon: transport, with the capacity it saw before and after.
 		if (not r.siphon_status.empty()) {
 			const string color = r.siphon_status == "sent" ? colour("cpu_start")
 				: r.siphon_status == "refused" ? colour("temp_mid") : colour("inactive_fg");
 			out += at(row) + colour("main_fg") + "siphon" + Fx::reset
-				+ color + " " + r.siphon_status + Fx::reset;
-			if (r.siphon_sent)
-				out += colour("inactive_fg") + fmt::format("  {:.0f} units", *r.siphon_sent) + Fx::reset;
-			// The shape beside the number: units moved per window, so a siphon that
-			// says "sent" but is flat reads as idle rather than busy.
-			out += spark(siphon_history, spark_cells(inner, 30), "net_box");
+				+ "  status: " + color + r.siphon_status + Fx::reset
+				+ "  cell: " + colour("main_fg") + r.siphon_cell + Fx::reset;
+			if (r.siphon_ok) out += colour("inactive_fg") + "  ok: " + Fx::reset
+				+ colour(*r.siphon_ok ? "cpu_start" : "temp_end")
+				+ (*r.siphon_ok ? "true" : "false") + Fx::reset;
 			++row;
 		}
+		if (r.siphon_units or r.siphon_sent or r.siphon_refused) {
+			out += at(row) + colour("inactive_fg") + "  units: " + Fx::reset;
+			if (r.siphon_units) out += colour("main_fg") + fmt::format("{:.0f}", *r.siphon_units) + Fx::reset;
+			if (r.siphon_sent) out += colour("inactive_fg") + "  sent_units: " + Fx::reset
+				+ colour("main_fg") + fmt::format("{:.0f}", *r.siphon_sent) + Fx::reset;
+			if (r.siphon_refused) out += colour("inactive_fg") + "  refused: " + Fx::reset
+				+ colour("main_fg") + fmt::format("{}", *r.siphon_refused) + Fx::reset;
+			if (r.siphon_capacity_before)
+				out += colour("inactive_fg") + "  capacity: " + Fx::reset
+					+ colour("main_fg") + fmt::format("{:.2f}", *r.siphon_capacity_before) + Fx::reset;
+			if (r.siphon_peers_before or r.siphon_peers_after)
+				out += colour("inactive_fg") + fmt::format("  peers: {}->{}",
+					r.siphon_peers_before.value_or(0), r.siphon_peers_after.value_or(0)) + Fx::reset;
+			++row;
+		}
+
+		// ---- boost: the growth claim, and whether the fabric actually moved.
 		if (not r.boost_status.empty()) {
 			const bool fired = r.boost_status == "fired";
-			const string color = fired ? colour("proc_misc") : colour("inactive_fg");
 			out += at(row) + colour("main_fg") + "boost" + Fx::reset
-				+ color + " " + r.boost_status + Fx::reset;
-			if (r.boost_total)
-				out += colour("inactive_fg") + fmt::format("  rate {:.2f}", *r.boost_total) + Fx::reset;
-			// The growth claim over time. A boost that fires every window with a flat
-			// rate is the "consumption without production" case the daemon's own reason
-			// text describes, and the shape makes that visible without reading it.
-			//
-			// The width is clamped to what is left on the line. Without the clamp the
-			// sparkline wrote past the right border and wrapped onto the *next* row,
-			// overwriting the fabric line -- which is why `usable` and `peers` were in
-			// the bundle, drawn, and on no screen.
-			out += spark(boost_history, spark_cells(inner, 34), "proc_misc");
+				+ "  status: " + (fired ? colour("proc_misc") : colour("inactive_fg"))
+				+ r.boost_status + Fx::reset;
+			if (r.boost_autocatalytic)
+				out += colour("inactive_fg") + "  autocatalytic: " + Fx::reset
+					+ colour(*r.boost_autocatalytic ? "cpu_start" : "temp_mid")
+					+ (*r.boost_autocatalytic ? "true" : "false") + Fx::reset;
+			if (r.boost_cap_imposed)
+				out += colour("inactive_fg") + "  cap_imposed: " + Fx::reset
+					+ colour(*r.boost_cap_imposed ? "temp_mid" : "main_fg")
+					+ (*r.boost_cap_imposed ? "true" : "false") + Fx::reset;
+			++row;
+		}
+		if (r.boost_rate_total or r.boost_fabric_growth or r.boost_displaced) {
+			out += at(row) + colour("inactive_fg") + "  rate.total: " + Fx::reset;
+			if (r.boost_rate_total) out += colour("main_fg") + fmt::format("{:.2f}", *r.boost_rate_total) + Fx::reset;
+			if (r.boost_rate_fabric) out += colour("inactive_fg") + "  rate.fabric: " + Fx::reset
+				+ colour("main_fg") + fmt::format("{:.2f}", *r.boost_rate_fabric) + Fx::reset;
+			if (r.boost_rate_local) out += colour("inactive_fg") + "  rate.local: " + Fx::reset
+				+ colour("main_fg") + fmt::format("{:.2f}", *r.boost_rate_local) + Fx::reset;
+			if (r.boost_fabric_growth) out += colour("inactive_fg") + "  fabric_growth: " + Fx::reset
+				+ colour("main_fg") + fmt::format("{:.3f}", *r.boost_fabric_growth) + Fx::reset;
+			if (r.boost_displaced) out += colour("inactive_fg") + "  displaced: " + Fx::reset
+				+ colour("main_fg") + fmt::format("{:.2f}", *r.boost_displaced) + Fx::reset;
 			++row;
 		}
 
-		// -- fabric capacity, with its graph. This is the model quantity, and the
-		// graph is what distinguishes "growing" from "high".
-		//
-		// Drawn before the sparkline rows below, because the box may be shorter than
-		// the number of lines it wants: the fields that identify *what* is being
-		// measured come first, and the extra shapes go last. The coverage check caught
-		// this -- `usable` and `peers` were in the bundle and on no screen, because the
-		// sparklines had already used the last rows.
+		// ---- fabric: the capacity the model says is usable before tau_2.
 		if (r.fabric_usable) {
 			out += at(row) + colour("main_fg") + "fabric" + Fx::reset
-				+ colour("net_box") + fmt::format(" {:.2f} usable", *r.fabric_usable) + Fx::reset;
-			if (r.fabric_peers)
-				out += colour("inactive_fg") + fmt::format("  {} peers", *r.fabric_peers) + Fx::reset;
+				+ colour("net_box") + fmt::format("  usable: {:.2f}", *r.fabric_usable) + Fx::reset;
+			if (r.fabric_peers) out += colour("inactive_fg") + fmt::format("  peers: {}", *r.fabric_peers) + Fx::reset;
+			if (r.fabric_reachable) out += colour("inactive_fg") + "  reachable: " + Fx::reset
+				+ colour(*r.fabric_reachable ? "cpu_start" : "temp_end")
+				+ (*r.fabric_reachable ? "true" : "false") + Fx::reset;
+			if (not r.fabric_backend.empty())
+				out += colour("inactive_fg") + "  backend: " + Fx::reset
+					+ colour("main_fg") + r.fabric_backend + Fx::reset;
 			++row;
 		}
 
-		// -- deadline and overhead, the machine-facing pair.
+		// ---- deadline: t2, tasks, misses, worst.
 		if (r.deadline_tasks) {
 			const auto misses = r.deadline_misses.value_or(0);
-			const string color = misses > 0 ? colour("temp_end") : colour("main_fg");
 			out += at(row) + colour("main_fg") + "deadline" + Fx::reset
-				+ color + fmt::format(" {} tasks", *r.deadline_tasks) + Fx::reset
-				+ colour("inactive_fg") + fmt::format("  {} misses", misses) + Fx::reset;
-			// Misses over time. A deadline row that says "0 misses" is a claim about the
-			// past, and the shape is what shows whether that has been true throughout.
-			out += spark(deadline_history, spark_cells(inner, 36), "proc_box");
+				+ colour("main_fg") + fmt::format("  tasks: {}", *r.deadline_tasks) + Fx::reset
+				+ colour(misses > 0 ? "temp_end" : "inactive_fg")
+				+ fmt::format("  misses: {}", misses) + Fx::reset;
+			if (r.deadline_t2_ns) out += colour("inactive_fg") + "  t2_ns: " + Fx::reset
+				+ colour("main_fg") + ms_or_s(static_cast<double>(*r.deadline_t2_ns)) + Fx::reset;
+			if (r.deadline_worst_ns) out += colour("inactive_fg") + "  worst: " + Fx::reset
+				+ colour("main_fg") + ms_or_s(static_cast<double>(*r.deadline_worst_ns)) + Fx::reset;
 			++row;
 		}
+
+		// ---- resource, npc, alignment: three short rows.
+		if (r.resource_units or not r.resource_kind.empty()) {
+			out += at(row) + colour("main_fg") + "resource" + Fx::reset;
+			if (not r.resource_kind.empty()) out += colour("inactive_fg") + "  kind: " + Fx::reset
+				+ colour("main_fg") + r.resource_kind + Fx::reset;
+			if (r.resource_units) out += colour("inactive_fg") + "  units: " + Fx::reset
+				+ colour("main_fg") + fmt::format("{:.1f}", *r.resource_units) + Fx::reset;
+			if (r.resource_reachable) out += colour("inactive_fg") + "  reachable: " + Fx::reset
+				+ colour(*r.resource_reachable ? "cpu_start" : "temp_end")
+				+ (*r.resource_reachable ? "true" : "false") + Fx::reset;
+			++row;
+		}
+		if (r.npc_generation) {
+			out += at(row) + colour("main_fg") + "npc" + Fx::reset
+				+ colour("inactive_fg") + fmt::format("  generation: {}", *r.npc_generation) + Fx::reset
+				+ colour("inactive_fg") + fmt::format("  resident: {}", r.npc_resident.value_or(0)) + Fx::reset
+				+ colour("inactive_fg") + fmt::format("  retired: {}", r.npc_retired.value_or(0)) + Fx::reset;
+			if (r.npc_pinned) out += colour("inactive_fg") + "  pinned: " + Fx::reset
+				+ colour("main_fg") + (*r.npc_pinned ? "true" : "false") + Fx::reset;
+			++row;
+		}
+		if (not r.align_last_cell.empty()) {
+			out += at(row) + colour("main_fg") + "alignment_distribution" + Fx::reset
+				+ "  last_cell: " + colour("cpu_start") + r.align_last_cell + Fx::reset;
+			if (r.align_total) out += colour("inactive_fg") + fmt::format("  total: {}", *r.align_total) + Fx::reset;
+			if (r.align_gate) out += colour("inactive_fg") + "  gate: " + Fx::reset
+				+ colour(*r.align_gate ? "cpu_start" : "temp_end")
+				+ (*r.align_gate ? "true" : "false") + Fx::reset;
+			++row;
+		}
+
+		// ---- self_overhead: the daemon's share of the machine against its bound.
 		if (r.overhead_ratio and r.overhead_bound) {
 			const double frac = *r.overhead_bound > 0 ? *r.overhead_ratio / *r.overhead_bound : 0.0;
-			const string color = frac >= 1.0 ? colour("temp_end") : colour("main_fg");
-			out += at(row) + colour("main_fg") + "overhead" + Fx::reset
-				+ color + fmt::format(" {:.1f}%", *r.overhead_ratio * 100.0) + Fx::reset
-				+ colour("inactive_fg") + fmt::format(" of {:.0f}% bound", *r.overhead_bound * 100.0) + Fx::reset;
-			// The daemon's own cost over time: the number that says whether this
-			// monitor is the problem it is watching for.
-			out += spark(overhead_history, spark_cells(inner, 42), "title");
+			out += at(row) + colour("main_fg") + "self_overhead" + Fx::reset
+				+ colour(frac >= 1.0 ? "temp_end" : "main_fg")
+				+ fmt::format("  ratio: {:.4f}", *r.overhead_ratio) + Fx::reset
+				+ colour("inactive_fg") + fmt::format("  bound: {:.2f}", *r.overhead_bound) + Fx::reset;
+			if (r.overhead_gate) out += colour("inactive_fg") + "  gate: " + Fx::reset
+				+ colour(*r.overhead_gate ? "temp_end" : "cpu_start")
+				+ (*r.overhead_gate ? "true" : "false") + Fx::reset;
 			++row;
 		}
 
-		// -- the model's own history, drawn as a graph so a trend is visible rather
-		// than inferred from a number that changes between glances.
-		// The graph is the first thing to go when the box is short. It is the least
-		// load-bearing part: a trend is nice, but the six facts above it are what the
-		// box exists to state, and at seven rows the graph would take the row the
-		// deadline line needs.
-		const int graph_rows = (y + height - 1) - row - 1;
-		if (graph_rows >= 3 and fabric_history.size() >= 2) {
-			// Scaled by the series' own range so a fabric that grows from 5.5 to 8.2
-			// shows the growth instead of a flat line at the top of a 0-10 axis.
-			std::deque<long long> scaled;
-			const double lo = *std::min_element(fabric_history.begin(), fabric_history.end());
-			const double hi = *std::max_element(fabric_history.begin(), fabric_history.end());
-			const double span = (hi - lo) < 1e-9 ? 1.0 : (hi - lo);
-			for (const double v : fabric_history)
-				scaled.push_back(static_cast<long long>(((v - lo) / span) * 1000.0));
-			Draw::Graph g{ width - 4, graph_rows, "net", scaled, "default", false, false, 1000 };
-			out += Mv::to(row, x + 2) + g(scaled);
+		// ---- counters: what the daemon measures about itself.
+		if (r.switches) {
+			out += at(row) + colour("main_fg") + "counters" + Fx::reset
+				+ colour("inactive_fg") + fmt::format("  switches: {}", *r.switches) + Fx::reset;
+			if (r.predict_hit_rate) out += colour("inactive_fg") + fmt::format("  predict_hit_rate: {:.4f}",
+				*r.predict_hit_rate) + Fx::reset;
+			if (r.predict_tables) out += colour("inactive_fg") + fmt::format("  predict_tables: {}",
+				*r.predict_tables) + Fx::reset;
+			++row;
+		}
+		if (r.coupling_density or r.hot_mb) {
+			out += at(row) + colour("inactive_fg") + "  coupling_density: " + Fx::reset;
+			if (r.coupling_density) out += colour("main_fg") + fmt::format("{:.2f}", *r.coupling_density) + Fx::reset;
+			if (r.coupling_edges) out += colour("inactive_fg") + fmt::format("  coupling_edges: {}",
+				*r.coupling_edges) + Fx::reset;
+			if (r.hot_mb) out += colour("inactive_fg") + fmt::format("  hot_mb: {:.1f}", *r.hot_mb) + Fx::reset;
+			if (r.prestage_issued) out += colour("inactive_fg") + fmt::format("  prestage: {}",
+				*r.prestage_issued) + Fx::reset;
 			++row;
 		}
 
-		// -- the reason, on the last usable row, because a status without a reason
-		// is the silent default this project exists to avoid.
+		// ---- ceiling, induction, nas, energy, upgrade: the remaining layers, one
+		// line each, only when the daemon published them.
+		if (not r.ceiling.empty()) {
+			string names;
+			for (size_t i = 0; i < r.ceiling.size() and i < 4; ++i)
+				names += (i ? ", " : "") + r.ceiling[i];
+			if (r.ceiling.size() > 4) names += fmt::format(" +{}", r.ceiling.size() - 4);
+			out += at(row) + colour("main_fg") + "ceiling" + Fx::reset
+				+ colour("inactive_fg") + fmt::format("  {}: ", r.ceiling.size()) + Fx::reset
+				+ colour("main_fg") + fit(names, inner - 16) + Fx::reset;
+			++row;
+		}
+		if (r.induction_p95_ns) {
+			out += at(row) + colour("main_fg") + "induction" + Fx::reset
+				+ colour("inactive_fg") + "  p50: " + Fx::reset
+				+ colour("main_fg") + ms_or_s(static_cast<double>(r.induction_p50_ns.value_or(0))) + Fx::reset
+				+ colour("inactive_fg") + "  p95: " + Fx::reset
+				+ colour("main_fg") + ms_or_s(static_cast<double>(*r.induction_p95_ns)) + Fx::reset
+				+ colour("inactive_fg") + "  p99: " + Fx::reset
+				+ colour("main_fg") + ms_or_s(static_cast<double>(r.induction_p99_ns.value_or(0))) + Fx::reset;
+			++row;
+		}
+		if (r.nas_generations) {
+			out += at(row) + colour("main_fg") + "nas" + Fx::reset
+				+ colour("inactive_fg") + fmt::format("  generations: {}", *r.nas_generations) + Fx::reset
+				+ colour("inactive_fg") + fmt::format("  evaluated: {}", r.nas_evaluated.value_or(0)) + Fx::reset
+				+ colour("inactive_fg") + fmt::format("  best_fitness: {:.3f}",
+					r.nas_best_fitness.value_or(0.0)) + Fx::reset;
+			++row;
+		}
+		if (r.energy_ok) {
+			out += at(row) + colour("main_fg") + "energy_per_class" + Fx::reset
+				+ colour("inactive_fg") + "  ok: " + Fx::reset
+				+ colour(*r.energy_ok ? "cpu_start" : "temp_mid")
+				+ (*r.energy_ok ? "true" : "false") + Fx::reset
+				+ colour("inactive_fg") + fmt::format("  package_j: {:.3f}",
+					r.energy_package_j.value_or(0.0)) + Fx::reset;
+			++row;
+		}
+		if (not r.upgrade_phase.empty()) {
+			out += at(row) + colour("main_fg") + "upgrade_state" + Fx::reset
+				+ colour("inactive_fg") + "  phase: " + Fx::reset
+				+ colour("main_fg") + r.upgrade_phase + Fx::reset;
+			if (r.upgrade_skew) out += colour("inactive_fg") + "  skew: " + Fx::reset
+				+ colour(*r.upgrade_skew ? "temp_end" : "main_fg")
+				+ (*r.upgrade_skew ? "true" : "false") + Fx::reset;
+			++row;
+		}
+
+		// ---- the reason, on the last usable row. A status without a reason is the
+		// silent default this project exists to avoid, and the daemon writes excellent
+		// reasons -- the boost one explains why its arithmetic and the observation
+		// disagree. They belong on screen, not only in the JSON.
+		// The reason goes on the last row inside the border, and only if the field
+		// rows did not already reach it. `fit` uses `uresize`, which counts display
+		// cells rather than bytes, so a reason full of em-dashes and box glyphs is
+		// trimmed to the actual width instead of overflowing onto the border.
 		const int reason_row = y + height - 2;
 		string reason;
-		if (not r.boost_reason.empty() and r.boost_status == "fired") reason = r.boost_reason;
-		else if (not r.reader_reason.empty()) reason = r.reader_reason;
-		else if (not r.siphon_reason.empty() and r.siphon_status != "sent") reason = r.siphon_reason;
-		if (not reason.empty() and reason_row > row) {
+		if (not r.boost_reason.empty()) reason = "boost: " + r.boost_reason;
+		else if (not r.reader_reason.empty()) reason = "reader: " + r.reader_reason;
+		else if (not r.reason_siphon.empty()) reason = "siphon: " + r.reason_siphon;
+		else if (not r.energy_reason.empty()) reason = "energy: " + r.energy_reason;
+		if (not reason.empty() and reason_row >= row) {
 			out += Mv::to(reason_row, x + 2) + colour("inactive_fg")
-				+ fit(reason, inner) + Fx::reset;
+				+ fit(reason, inner - 1) + Fx::reset;
 		}
 
 		return out + Fx::reset;

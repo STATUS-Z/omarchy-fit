@@ -106,16 +106,19 @@ def test_liveness() -> dict:
     time.sleep(3.0)
     second = strip(render(7.0))
 
-    pat = re.compile(r"reader\s+([\d.]+)ms")
+    pat = re.compile(r"cpu_ns:\s*([\d.]+)ms")
     a = pat.findall(first)
     b = pat.findall(second)
 
+    # The label is the bundle's own `cpu_ns`, so the check reads it by that name. It
+    # used to look for `reader NNNms`, which was the invented label this box no longer
+    # uses -- the check failing here was the check being stale, not the UI.
     changed = bool(a and b and a[-1] != b[-1])
     return {
         "ok": changed,
         "first": a[-1] if a else None,
         "second": b[-1] if b else None,
-        "note": "the reader value must differ between two captures",
+        "note": "cpu_ns must differ between two captures",
     }
 
 
