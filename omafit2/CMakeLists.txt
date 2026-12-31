@@ -56,6 +56,10 @@ add_library(libbtop OBJECT
   src/btop_shared.cpp
   src/btop_theme.cpp
   src/btop_tools.cpp
+  # omafit 2.0 additions. Kept in their own files rather than edited into btop++'s,
+  # so a future upstream merge is a conflict-free copy rather than a diff review.
+  src/omafit_bundle.cpp
+  src/omafit_fabric.cpp
 )
 
 target_link_libraries(btop libbtop)
@@ -287,6 +291,9 @@ install(FILES "Img/icon.svg" DESTINATION "share/icons/hicolor/scalable/apps" REN
 install(DIRECTORY "themes" DESTINATION "share/btop")
 
 include(CTest)
-if(BUILD_TESTING)
+# Upstream's own test tree is not vendored here: it tests btop++'s collectors, which
+# are unmodified, so running it would be re-verifying a dependency. The guard keeps
+# a `-DBUILD_TESTING=ON` from failing configure on a tree that has no tests/ dir.
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests")
   add_subdirectory(tests)
 endif()

@@ -1,0 +1,110 @@
+[
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/btop.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/btop.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/btop.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/btop.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/btop_cli.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_cli.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_cli.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/btop_cli.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/btop_config.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_config.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_config.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/btop_config.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/btop_draw.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_draw.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_draw.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/btop_draw.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/btop_input.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_input.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_input.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/btop_input.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/btop_log.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_log.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_log.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/btop_log.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/btop_menu.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_menu.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_menu.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/btop_menu.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/btop_shared.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_shared.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_shared.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/btop_shared.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/btop_theme.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_theme.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_theme.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/btop_theme.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/btop_tools.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_tools.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/btop_tools.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/btop_tools.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/omafit_bundle.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/omafit_bundle.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/omafit_bundle.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/omafit_bundle.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/omafit_fabric.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/omafit_fabric.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/omafit_fabric.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/omafit_fabric.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/libbtop.dir/src/linux/btop_collect.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/linux/btop_collect.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/linux/btop_collect.cpp",
+  "output": "CMakeFiles/libbtop.dir/src/linux/btop_collect.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build",
+  "command": "/usr/bin/c++ -DFMT_HEADER_ONLY -DGPU_SUPPORT -D_FILE_OFFSET_BITS=64 -I/home/zanta/Work/omarchy-fit-delta/omafit2/build -I/home/zanta/Work/omarchy-fit-delta/omafit2 -isystem /home/zanta/Work/omarchy-fit-delta/omafit2/include -O3 -DNDEBUG -std=c++23 -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -Wall -Wextra -Wpedantic -fstack-clash-protection -fstack-protector -fcf-protection -o CMakeFiles/btop.dir/src/main.cpp.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/main.cpp",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/main.cpp",
+  "output": "CMakeFiles/btop.dir/src/main.cpp.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build/src/linux/intel_gpu_top",
+  "command": "/usr/bin/cc   -O3 -DNDEBUG -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -w -o CMakeFiles/igt.dir/igt_perf.c.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/linux/intel_gpu_top/igt_perf.c",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/linux/intel_gpu_top/igt_perf.c",
+  "output": "src/linux/intel_gpu_top/CMakeFiles/igt.dir/igt_perf.c.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build/src/linux/intel_gpu_top",
+  "command": "/usr/bin/cc   -O3 -DNDEBUG -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -w -o CMakeFiles/igt.dir/intel_device_info.c.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/linux/intel_gpu_top/intel_device_info.c",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/linux/intel_gpu_top/intel_device_info.c",
+  "output": "src/linux/intel_gpu_top/CMakeFiles/igt.dir/intel_device_info.c.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build/src/linux/intel_gpu_top",
+  "command": "/usr/bin/cc   -O3 -DNDEBUG -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -w -o CMakeFiles/igt.dir/intel_gpu_top.c.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/linux/intel_gpu_top/intel_gpu_top.c",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/linux/intel_gpu_top/intel_gpu_top.c",
+  "output": "src/linux/intel_gpu_top/CMakeFiles/igt.dir/intel_gpu_top.c.o"
+},
+{
+  "directory": "/home/zanta/Work/omarchy-fit-delta/omafit2/build/src/linux/intel_gpu_top",
+  "command": "/usr/bin/cc   -O3 -DNDEBUG -flto=auto -fno-fat-lto-objects -fdiagnostics-color=always -w -o CMakeFiles/igt.dir/intel_name_lookup_shim.c.o -c /home/zanta/Work/omarchy-fit-delta/omafit2/src/linux/intel_gpu_top/intel_name_lookup_shim.c",
+  "file": "/home/zanta/Work/omarchy-fit-delta/omafit2/src/linux/intel_gpu_top/intel_name_lookup_shim.c",
+  "output": "src/linux/intel_gpu_top/CMakeFiles/igt.dir/intel_name_lookup_shim.c.o"
+}
+]

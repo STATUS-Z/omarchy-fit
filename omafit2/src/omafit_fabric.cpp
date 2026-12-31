@@ -1,0 +1,288 @@
+// omafit 2.0 -- the execution-plane box. See omafit_fabric.hpp for the why.
+
+#include "omafit_bundle.hpp"
+#include "omafit_fabric.hpp"
+
+#include "btop_config.hpp"
+#include "btop_draw.hpp"
+#include "btop_shared.hpp"
+#include "btop_theme.hpp"
+#include "btop_tools.hpp"
+
+#include <cmath>
+#include <deque>
+#include <string>
+#include <vector>
+
+namespace Fabric {
+
+	using std::string;
+	using namespace Tools;
+
+	// Position and size, in btop++'s own convention: percentages of the screen with
+	// an absolute minimum, so the box behaves like every other box under resize.
+	int width_p = 45, height_p = 40;
+	int min_width = 40, min_height = 10;
+	int x = 1, y, width = 20, height;
+	bool shown = true, redraw = true;
+	string box;
+
+	namespace {
+		// History for the two graphs. Sized to the widest panel this box is likely to
+		// occupy so a resize does not truncate the series, and bounded so a
+		// long-running session does not grow.
+		constexpr size_t HISTORY = 240;
+		std::deque<double> reader_history;
+		std::deque<double> fabric_history;
+
+		// A value as `12.3ms` or `1.2s`, because a nanosecond count is unreadable at
+		// a glance and the whole point of the box is the glance.
+		string ms_or_s(const double ns) {
+			const double ms = ns / 1'000'000.0;
+			if (ms >= 1000.0) return fmt::format("{:.1f}s", ms / 1000.0);
+			return fmt::format("{:.1f}ms", ms);
+		}
+
+		// One labelled line, padded so the values form a column.
+		string line(const string& label, const string& value, const string& color) {
+			return fmt::format("{}{:<12}{}", Fx::reset + Theme::c("main_fg"), label,
+				Theme::c(color) + value + Fx::reset);
+		}
+
+		// A bar drawn with two colours: filled part in `color`, remainder dim. btop++
+		// has no block glyph in Symbols, so the bar uses the horizontal line glyph its
+		// boxes already draw, which exists in every font it supports.
+		string meter(const double fraction, const int cells, const string& color) {
+			const int filled = std::clamp(
+				static_cast<int>(std::llround(std::clamp(fraction, 0.0, 1.0) * cells)), 0, cells);
+			string out;
+			for (int i = 0; i < cells; ++i)
+				out += (i < filled ? Theme::c(color) : Theme::c("meter_bg")) + Symbols::h_line;
+			return out;
+		}
+
+		// Trim a reason string to the box width. `uresize` handles wide characters,
+		// which a reason string can contain: the bundle's reasons use U+22A5.
+		string fit(const string& s, const int cells) {
+			if (cells <= 0) return "";
+			return uresize(s, static_cast<size_t>(cells));
+		}
+	} // namespace
+
+	Reading read_bundle(const string& path) {
+		Reading r;
+		const auto doc = Bundle::read_file(path);
+		if (not doc) {
+			r.vpower_reason = "no bundle at " + path + " (is omarchy-fit.service running?)";
+			return r;
+		}
+		r.present = true;
+		if (const auto upd = Bundle::text(*doc, "updated")) {
+			r.updated = *upd;
+			r.age_seconds = Bundle::age_seconds(*upd);
+		}
+
+		if (const auto o = Bundle::sub_object(*doc, "reader")) {
+			r.reader_cpu_ns = Bundle::integer(*o, "cpu_ns");
+			r.reader_budget_ns = Bundle::integer(*o, "budget_ns");
+			r.reader_fraction = Bundle::number(*o, "fraction");
+			r.reader_status = Bundle::text(*o, "status").value_or("");
+			r.reader_cell = Bundle::text(*o, "cell").value_or("");
+			r.reader_processed = Bundle::integer(*o, "processed");
+			r.reader_reason = Bundle::text(*o, "reason").value_or("");
+		}
+		if (const auto o = Bundle::sub_object(*doc, "siphon")) {
+			r.siphon_status = Bundle::text(*o, "status").value_or("");
+			r.siphon_sent = Bundle::number(*o, "sent_units");
+			r.siphon_cell = Bundle::text(*o, "cell").value_or("");
+			r.siphon_reason = Bundle::text(*o, "reason").value_or("");
+		}
+		if (const auto o = Bundle::sub_object(*doc, "boost")) {
+			r.boost_status = Bundle::text(*o, "status").value_or("");
+			r.boost_autocatalytic = Bundle::boolean(*o, "autocatalytic");
+			r.boost_reason = Bundle::text(*o, "reason").value_or("");
+			if (const auto rate = Bundle::sub_object(*o, "rate")) {
+				r.boost_total = Bundle::number(*rate, "total");
+			}
+		}
+		if (const auto o = Bundle::sub_object(*doc, "fabric")) {
+			r.fabric_usable = Bundle::number(*o, "usable");
+			r.fabric_peers = Bundle::integer(*o, "peers");
+			r.fabric_reachable = Bundle::boolean(*o, "reachable");
+		}
+		if (const auto o = Bundle::sub_object(*doc, "deadline")) {
+			r.deadline_tasks = Bundle::integer(*o, "tasks");
+			r.deadline_misses = Bundle::integer(*o, "misses");
+		}
+		if (const auto o = Bundle::sub_object(*doc, "resource")) {
+			r.resource_units = Bundle::number(*o, "units");
+		}
+		if (const auto o = Bundle::sub_object(*doc, "self_overhead")) {
+			r.overhead_ratio = Bundle::number(*o, "ratio");
+			r.overhead_bound = Bundle::number(*o, "bound");
+		}
+		if (const auto o = Bundle::sub_object(*doc, "counters")) {
+			r.switches = Bundle::integer(*o, "switches");
+			r.predict_hit_rate = Bundle::number(*o, "predict_hit_rate");
+			r.hot_mb = Bundle::number(*o, "hot_mb");
+		}
+		return r;
+	}
+
+	void push_history(const Reading& r) {
+		if (r.reader_fraction) {
+			if (reader_history.size() >= HISTORY) reader_history.pop_front();
+			reader_history.push_back(*r.reader_fraction);
+		}
+		if (r.fabric_usable) {
+			if (fabric_history.size() >= HISTORY) fabric_history.pop_front();
+			fabric_history.push_back(*r.fabric_usable);
+		}
+	}
+
+	void clear_history() {
+		reader_history.clear();
+		fabric_history.clear();
+	}
+
+	string draw(const Reading& r, bool force_redraw, bool data_same) {
+		if (Runner::stopping) return "";
+		if (force_redraw) redraw = true;
+		(void)data_same;
+
+		// The box is drawn once and the interior is repainted each tick, which is
+		// what every other btop++ box does: redrawing the frame every time is a lot
+		// of escape traffic for no visible change.
+		if (redraw or box.empty()) {
+			box = Draw::createBox(x, y, width, height, Theme::c("proc_box"), true, "fabric", "", 6);
+			redraw = false;
+		}
+
+		string out = box;
+
+		if (not r.present) {
+			out += Mv::to(y + 2, x + 2) + Theme::c("inactive_fg")
+				+ "no bundle" + Fx::reset;
+			out += Mv::to(y + 3, x + 2) + Theme::c("inactive_fg")
+				+ fit(r.vpower_reason, width - 4) + Fx::reset;
+			return out;
+		}
+
+		const int inner = width - 4;
+		int row = y + 1;
+		const auto at = [&](const int r_) { return Mv::to(r_, x + 2); };
+
+		// -- freshness. A stale bundle is the single most important thing to say,
+		// because every number below it is then a historical claim.
+		{
+			const bool stale = r.age_seconds < 0 or r.age_seconds > 60;
+			const string state = stale ? "STALE" : "LIVE";
+			const string color = stale ? Theme::c("temp_end") : Theme::c("cpu_start");
+			out += at(row) + color + Fx::b + state + Fx::ub;
+			if (r.age_seconds >= 0)
+				out += Theme::c("inactive_fg") + fmt::format("  {}s ago", r.age_seconds);
+			out += Fx::reset;
+			++row;
+		}
+
+		// -- reader: the daemon's own cost, against its budget. This is the number
+		// the whole project is about, so it gets the bar.
+		if (r.reader_cpu_ns and r.reader_budget_ns and *r.reader_budget_ns > 0) {
+			const double frac = static_cast<double>(*r.reader_cpu_ns) / static_cast<double>(*r.reader_budget_ns);
+			const string color = frac >= 1.0 ? Theme::c("temp_end")
+				: frac >= 0.8 ? Theme::c("temp_mid") : Theme::c("cpu_start");
+			out += at(row) + Theme::c("main_fg") + "reader" + Fx::reset
+				+ Theme::c("inactive_fg") + " " + ms_or_s(static_cast<double>(*r.reader_cpu_ns))
+				+ " of " + ms_or_s(static_cast<double>(*r.reader_budget_ns)) + Fx::reset;
+			++row;
+			out += at(row) + meter(frac, std::max(8, inner - 12), color)
+				+ Theme::c("main_fg") + fmt::format(" {:>5.1f}%", frac * 100.0) + Fx::reset;
+			++row;
+		}
+		else {
+			out += at(row) + Theme::c("inactive_fg") + "reader unmeasured" + Fx::reset;
+			++row;
+		}
+
+		// -- siphon and boost, side by side on one line each. These are the two
+		// paths that move work; one transports, one claims growth.
+		if (not r.siphon_status.empty()) {
+			const string color = r.siphon_status == "sent" ? Theme::c("cpu_start")
+				: r.siphon_status == "refused" ? Theme::c("temp_mid") : Theme::c("inactive_fg");
+			out += at(row) + Theme::c("main_fg") + "siphon" + Fx::reset
+				+ color + " " + r.siphon_status + Fx::reset;
+			if (r.siphon_sent)
+				out += Theme::c("inactive_fg") + fmt::format("  {:.0f} units", *r.siphon_sent) + Fx::reset;
+			++row;
+		}
+		if (not r.boost_status.empty()) {
+			const bool fired = r.boost_status == "fired";
+			const string color = fired ? Theme::c("proc_misc") : Theme::c("inactive_fg");
+			out += at(row) + Theme::c("main_fg") + "boost" + Fx::reset
+				+ color + " " + r.boost_status + Fx::reset;
+			if (r.boost_total)
+				out += Theme::c("inactive_fg") + fmt::format("  rate {:.2f}", *r.boost_total) + Fx::reset;
+			++row;
+		}
+
+		// -- fabric capacity, with its graph. This is the model quantity, and the
+		// graph is what distinguishes "growing" from "high".
+		if (r.fabric_usable) {
+			out += at(row) + Theme::c("main_fg") + "fabric" + Fx::reset
+				+ Theme::c("net_box") + fmt::format(" {:.2f} usable", *r.fabric_usable) + Fx::reset;
+			if (r.fabric_peers)
+				out += Theme::c("inactive_fg") + fmt::format("  {} peers", *r.fabric_peers) + Fx::reset;
+			++row;
+		}
+
+		// -- deadline and overhead, the machine-facing pair.
+		if (r.deadline_tasks) {
+			const auto misses = r.deadline_misses.value_or(0);
+			const string color = misses > 0 ? Theme::c("temp_end") : Theme::c("main_fg");
+			out += at(row) + Theme::c("main_fg") + "deadline" + Fx::reset
+				+ color + fmt::format(" {} tasks", *r.deadline_tasks) + Fx::reset
+				+ Theme::c("inactive_fg") + fmt::format("  {} misses", misses) + Fx::reset;
+			++row;
+		}
+		if (r.overhead_ratio and r.overhead_bound) {
+			const double frac = *r.overhead_bound > 0 ? *r.overhead_ratio / *r.overhead_bound : 0.0;
+			const string color = frac >= 1.0 ? Theme::c("temp_end") : Theme::c("main_fg");
+			out += at(row) + Theme::c("main_fg") + "overhead" + Fx::reset
+				+ color + fmt::format(" {:.1f}%", *r.overhead_ratio * 100.0) + Fx::reset
+				+ Theme::c("inactive_fg") + fmt::format(" of {:.0f}% bound", *r.overhead_bound * 100.0) + Fx::reset;
+			++row;
+		}
+
+		// -- the model's own history, drawn as a graph so a trend is visible rather
+		// than inferred from a number that changes between glances.
+		const int graph_rows = (y + height - 1) - row - 1;
+		if (graph_rows >= 2 and fabric_history.size() >= 2) {
+			// Scaled by the series' own range so a fabric that grows from 5.5 to 8.2
+			// shows the growth instead of a flat line at the top of a 0-10 axis.
+			std::deque<long long> scaled;
+			const double lo = *std::min_element(fabric_history.begin(), fabric_history.end());
+			const double hi = *std::max_element(fabric_history.begin(), fabric_history.end());
+			const double span = (hi - lo) < 1e-9 ? 1.0 : (hi - lo);
+			for (const double v : fabric_history)
+				scaled.push_back(static_cast<long long>(((v - lo) / span) * 1000.0));
+			Draw::Graph g{ width - 4, graph_rows, "net", scaled, "default", false, false, 1000 };
+			out += Mv::to(row, x + 2) + g(scaled);
+			++row;
+		}
+
+		// -- the reason, on the last usable row, because a status without a reason
+		// is the silent default this project exists to avoid.
+		const int reason_row = y + height - 2;
+		string reason;
+		if (not r.boost_reason.empty() and r.boost_status == "fired") reason = r.boost_reason;
+		else if (not r.reader_reason.empty()) reason = r.reader_reason;
+		else if (not r.siphon_reason.empty() and r.siphon_status != "sent") reason = r.siphon_reason;
+		if (not reason.empty() and reason_row > row) {
+			out += Mv::to(reason_row, x + 2) + Theme::c("inactive_fg")
+				+ fit(reason, inner) + Fx::reset;
+		}
+
+		return out + Fx::reset;
+	}
+
+} // namespace Fabric
