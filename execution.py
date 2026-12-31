@@ -287,15 +287,44 @@ class ExecutionPlane:
                     return len(getattr(self._plane, "_transport_peers", ()) or ())
 
                 def capacity(self):
+                    """Usable capacity in units, summed from what the transport advertises.
+
+                    Three wrong versions came before this one, each returning 0.0 and
+                    each reading as a verdict rather than an absence:
+
+                      * `usable_capacity()` called with no argument, which raised;
+                      * a bare `capacity` attribute, which does not exist;
+                      * `usable_capacity` looked up on `LocalBackend`, which has no such
+                        method -- the one on `transport.py` belongs to a different class.
+
+                    The real API is `advertise()`, which returns the capacity vectors the
+                    backend is offering. Summing the ones that can arrive before `tau_2`
+                    is the same rule `Fabric.usable_capacity` applies, so the siphon and
+                    the bundle agree about what the fabric holds.
+                    """
                     transport = getattr(self._plane, "_transport", None)
-                    for name in ("capacity", "usable_capacity"):
-                        member = getattr(transport, name, None)
-                        if member is None:
-                            continue
+                    if transport is None:
+                        return 0.0
+
+                    advertise = getattr(transport, "advertise", None)
+                    if callable(advertise):
                         try:
-                            return float(member() if callable(member) else member)
-                        except (TypeError, ValueError):
-                            continue
+                            total = 0.0
+                            for vector in advertise() or ():
+                                latency = getattr(vector, "latency_ns", 0) or 0
+                                if latency and latency <= config.T2_NS:
+                                    total += float(getattr(vector, "units", 0.0) or 0.0)
+                            if total > 0.0:
+                                return total
+                        except (TypeError, ValueError, AttributeError):
+                            pass
+
+                    usable = getattr(transport, "usable_capacity", None)
+                    if callable(usable):
+                        try:
+                            return float(usable(config.T2_NS))
+                        except (TypeError, ValueError, AttributeError):
+                            pass
                     return 0.0
 
             adapter = (_TransportPeers(self)

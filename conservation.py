@@ -96,28 +96,32 @@ def scan_for_generators(root: str | None = None) -> tuple[bool, str]:
 
 
 def _completed_units(bundle: dict) -> float | None:
-    """Completed units, from whichever field the bundle publishes.
+    """Completed units for *this tick*, from whichever field the bundle publishes.
 
-    The siphon records `sent_units` for units it actually moved; the deadline layer
-    records completed tasks. Either is a measurement of work that left the system.
-    Taking the larger is deliberate: if two layers disagree about how much work
-    completed, the conservation claim must hold against the more generous count, or
-    it is not a bound.
+    The siphon records two numbers: `units`, which is how many it moved in this
+    tick, and `sent_units`, which is a running total since the daemon started.
+    Comparing the running total against instantaneous capacity is meaningless -- it
+    grows without bound while capacity does not -- and it is what made this gate
+    report a 10,000x overrun once the transport chain started working.
+
+    This is the same class of mistake as comparing a total against a rate, which the
+    reader gate had. The rule is: both sides of an inequality must be the same kind
+    of quantity, measured over the same window.
     """
     counts: list[float] = []
 
     siphon = bundle.get("siphon") or {}
+    # `units` is what the siphon moved *this tick*; `sent_units` is cumulative since
+    # the daemon started and must not be used here. Only a unit the transport actually
+    # carried counts as work out -- `deadline.tasks` is work *waiting*, not work done,
+    # and counting it made this gate compare a queue against a capacity.
     try:
-        counts.append(float(siphon.get("sent_units", 0) or 0))
+        if siphon.get("units") is not None and siphon.get("status") in ("sent", "refused"):
+            counts.append(float(siphon.get("units") or 0))
     except (TypeError, ValueError):
         pass
 
-    deadline = bundle.get("deadline") or {}
-    try:
-        counts.append(float(deadline.get("tasks", 0) or 0))
-    except (TypeError, ValueError):
-        pass
-
+    # A resource provider that reports completed units is work out too.
     resource = bundle.get("resource") or {}
     try:
         counts.append(float(resource.get("units", 0) or 0))
@@ -188,8 +192,14 @@ def measure(bundle: dict | None = None) -> Conservation:
     if not absent:
         reason = f"source(S) != 0: {scan}"
     elif not conserved:
+        # This is a real finding, not a measurement artifact, and it is worth saying
+        # precisely: the siphon enforces a *time* budget (`SIPHON_CAPACITY_BUDGET_NS`)
+        # and never compares the units it moves against `fabric.usable`. So a tick can
+        # transport more units than the fabric's usable capacity and nothing refuses
+        # it. Conservation is the only row that notices.
         reason = (f"work_out {work_out:.3f} exceeds capacity_in "
-                  f"{capacity_in:.3f}; the system produced work it did not receive")
+                  f"{capacity_in:.3f} this tick: the siphon enforces a time budget "
+                  f"but not a unit capacity, so transport can outrun the fabric")
 
     return Conservation(
         ok=ok,

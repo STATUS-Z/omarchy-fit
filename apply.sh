@@ -236,6 +236,25 @@ else
   echo "note: omafit not built (need cargo); the bar plugin still watches bundle.json"
 fi
 
+# ---- omafit 2.0 -----------------------------------------------------------
+#
+# The successor UI: btop++ with the execution plane added. Installed as a separate
+# binary so the ratatui fallback above stays available -- `omafit2` is the one to
+# run, `omafit` is the one that still works if this fails to build or to start.
+if [ -f "$ROOT/omafit2/CMakeLists.txt" ] && command -v cmake >/dev/null 2>&1; then
+  if [ ! -d "$ROOT/omafit2/build" ]; then
+    ( cd "$ROOT/omafit2" && cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF >/dev/null )
+  fi
+  ( cd "$ROOT/omafit2" && cmake --build build -j"$(nproc 2>/dev/null || echo 2)" >/dev/null )
+  install -m 0755 "$ROOT/omafit2/build/btop" "$omafit_prefix/bin/omafit2"
+  if [ "$(id -u)" -eq 0 ] && [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+    chown "$USER_NAME:" "$omafit_prefix/bin/omafit2"
+  fi
+  echo "installed omafit2 (btop++ + execution plane) to $omafit_prefix/bin/omafit2"
+else
+  echo "note: omafit2 not built (need cmake and a C++23 compiler); omafit remains the UI"
+fi
+
 # Record the kernel the BPF objects were built against, so a later skew is
 # detectable without waiting for the next upgrade to bracket it.
 uname -r > /var/lib/omarchy-fit/kernel-at-build 2>/dev/null || true
