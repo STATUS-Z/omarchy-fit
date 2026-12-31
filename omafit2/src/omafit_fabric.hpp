@@ -102,6 +102,10 @@ namespace Fabric {
 
 	std::string draw(const Reading& reading, bool force_redraw, bool data_same);
 
+	// The body of `draw`, separated so `draw` can guard it and report which lookup
+	// failed rather than aborting the runner thread. Not part of the public surface.
+	std::string draw_guarded(const Reading& reading);
+
 	// History for the graphs. Kept here rather than in the drawing code so a redraw
 	// does not lose it and so a resize does not restart the series.
 	void push_history(const Reading& reading);

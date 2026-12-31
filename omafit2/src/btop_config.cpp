@@ -50,7 +50,11 @@ using namespace Tools;
 const vector<string> Config::valid_graph_symbols = { "braille", "block", "tty" };
 const vector<string> Config::valid_graph_symbols_def = { "default", "braille", "block", "tty" };
 const vector<string> Config::valid_boxes = {
-	"cpu", "mem", "net", "proc"
+	"cpu", "mem", "net", "proc",
+	// omafit 2.0: the execution-plane box. Listed beside the machine boxes so it is
+	// toggled, validated and preset-saved by the same code paths rather than by a
+	// parallel mechanism that would drift from them.
+	"fabric"
 #ifdef GPU_SUPPORT
 	,"gpu0", "gpu1", "gpu2", "gpu3", "gpu4", "gpu5"
 #endif
@@ -275,7 +279,11 @@ namespace Config {
 
 	std::unordered_map<std::string_view, string> strings = {
 		{"color_theme", "Default"},
-		{"shown_boxes", "cpu mem net proc"},
+		// omafit 2.0 shows the execution plane by default. This is the one default
+		// that differs from upstream, and it is the whole point of the program: a
+		// build that ships the fabric box switched off would look identical to btop++
+		// and the difference would have to be discovered in a menu.
+		{"shown_boxes", "cpu mem net proc fabric"},
 		{"graph_symbol", "braille"},
 		{"disable_presets", "Off"},
 		{"presets", "cpu:1:default,proc:0:default cpu:0:default,mem:0:default,net:0:default cpu:0:block,net:0:tty"},

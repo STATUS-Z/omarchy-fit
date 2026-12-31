@@ -36,6 +36,7 @@ tab-size = 4
 #include "btop_log.hpp"
 #include "btop_shared.hpp"
 #include "btop_tools.hpp"
+#include "omafit_fabric.hpp"
 #include "btop_config.hpp"
 
 using std::cout;
@@ -121,6 +122,10 @@ namespace Term {
         bool mem = boxes.find("mem") != string::npos;
         bool net = boxes.find("net") != string::npos;
         bool proc = boxes.find("proc") != string::npos;
+        // omafit 2.0: the fabric box occupies its own band, so the minimum terminal
+        // has to grow by its minimum height or `validBoxSizes` would accept a screen
+        // that cannot fit it and the box would draw over the machine panels.
+        bool fabric = boxes.find("fabric") != string::npos;
 	#ifdef GPU_SUPPORT
 		int gpu = 0;
         if (Gpu::count > 0)
@@ -143,6 +148,10 @@ namespace Term {
 		for (int i = 0; i < gpu; i++)
 			height += Gpu::gpu_b_height_offsets[i] + 4;
 	#endif
+		if (fabric) {
+			height += Fabric::min_height;
+			if (width < Fabric::min_width) width = Fabric::min_width;
+		}
 
 		return { width, height };
 	}

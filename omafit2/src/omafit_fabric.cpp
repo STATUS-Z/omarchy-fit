@@ -28,6 +28,17 @@ namespace Fabric {
 	string box;
 
 	namespace {
+		// A theme lookup that cannot throw.
+		//
+		// `Theme::c()` is `colors.at(name)`, which throws on a key the active theme
+		// does not define. btop++'s built-in default theme does not define every key a
+		// custom `.theme` file does, so a box that adds a lookup has to degrade to a
+		// readable colour rather than abort the runner thread with `unordered_map::at`.
+		string colour(const string& key) {
+			try { return Theme::c(key); }
+			catch (const std::exception&) { return colour("main_fg"); }
+		}
+
 		// History for the two graphs. Sized to the widest panel this box is likely to
 		// occupy so a resize does not truncate the series, and bounded so a
 		// long-running session does not grow.
@@ -45,8 +56,8 @@ namespace Fabric {
 
 		// One labelled line, padded so the values form a column.
 		string line(const string& label, const string& value, const string& color) {
-			return fmt::format("{}{:<12}{}", Fx::reset + Theme::c("main_fg"), label,
-				Theme::c(color) + value + Fx::reset);
+			return fmt::format("{}{:<12}{}", Fx::reset + colour("main_fg"), label,
+				colour(color) + value + Fx::reset);
 		}
 
 		// A bar drawn with two colours: filled part in `color`, remainder dim. btop++
@@ -57,7 +68,7 @@ namespace Fabric {
 				static_cast<int>(std::llround(std::clamp(fraction, 0.0, 1.0) * cells)), 0, cells);
 			string out;
 			for (int i = 0; i < cells; ++i)
-				out += (i < filled ? Theme::c(color) : Theme::c("meter_bg")) + Symbols::h_line;
+				out += (i < filled ? colour(color) : colour("inactive_fg")) + Symbols::h_line;
 			return out;
 		}
 
@@ -150,20 +161,36 @@ namespace Fabric {
 		if (force_redraw) redraw = true;
 		(void)data_same;
 
+		// The body is guarded so a theme key or gradient the active theme lacks costs
+		// this box and not the whole UI. btop++ resolves both with `.at()`, so a
+		// missing key aborts the runner thread -- which is exactly what happened the
+		// first time this box drew: a valid rectangle, no content, and the entire
+		// interface dead.
+		try {
+			return draw_guarded(r);
+		}
+		catch (const std::exception& e) {
+			return Mv::to(y + 1, x + 2) + colour("inactive_fg")
+				+ string("fabric unavailable: ") + e.what() + Fx::reset;
+		}
+	}
+
+	string draw_guarded(const Reading& r) {
+
 		// The box is drawn once and the interior is repainted each tick, which is
 		// what every other btop++ box does: redrawing the frame every time is a lot
 		// of escape traffic for no visible change.
 		if (redraw or box.empty()) {
-			box = Draw::createBox(x, y, width, height, Theme::c("proc_box"), true, "fabric", "", 6);
+			box = Draw::createBox(x, y, width, height, colour("proc_box"), true, "fabric", "", 0);
 			redraw = false;
 		}
 
 		string out = box;
 
 		if (not r.present) {
-			out += Mv::to(y + 2, x + 2) + Theme::c("inactive_fg")
+			out += Mv::to(y + 2, x + 2) + colour("inactive_fg")
 				+ "no bundle" + Fx::reset;
-			out += Mv::to(y + 3, x + 2) + Theme::c("inactive_fg")
+			out += Mv::to(y + 3, x + 2) + colour("inactive_fg")
 				+ fit(r.vpower_reason, width - 4) + Fx::reset;
 			return out;
 		}
@@ -177,10 +204,10 @@ namespace Fabric {
 		{
 			const bool stale = r.age_seconds < 0 or r.age_seconds > 60;
 			const string state = stale ? "STALE" : "LIVE";
-			const string color = stale ? Theme::c("temp_end") : Theme::c("cpu_start");
+			const string color = stale ? colour("temp_end") : colour("cpu_start");
 			out += at(row) + color + Fx::b + state + Fx::ub;
 			if (r.age_seconds >= 0)
-				out += Theme::c("inactive_fg") + fmt::format("  {}s ago", r.age_seconds);
+				out += colour("inactive_fg") + fmt::format("  {}s ago", r.age_seconds);
 			out += Fx::reset;
 			++row;
 		}
@@ -189,67 +216,67 @@ namespace Fabric {
 		// the whole project is about, so it gets the bar.
 		if (r.reader_cpu_ns and r.reader_budget_ns and *r.reader_budget_ns > 0) {
 			const double frac = static_cast<double>(*r.reader_cpu_ns) / static_cast<double>(*r.reader_budget_ns);
-			const string color = frac >= 1.0 ? Theme::c("temp_end")
-				: frac >= 0.8 ? Theme::c("temp_mid") : Theme::c("cpu_start");
-			out += at(row) + Theme::c("main_fg") + "reader" + Fx::reset
-				+ Theme::c("inactive_fg") + " " + ms_or_s(static_cast<double>(*r.reader_cpu_ns))
+			const string color = frac >= 1.0 ? colour("temp_end")
+				: frac >= 0.8 ? colour("temp_mid") : colour("cpu_start");
+			out += at(row) + colour("main_fg") + "reader" + Fx::reset
+				+ colour("inactive_fg") + " " + ms_or_s(static_cast<double>(*r.reader_cpu_ns))
 				+ " of " + ms_or_s(static_cast<double>(*r.reader_budget_ns)) + Fx::reset;
 			++row;
 			out += at(row) + meter(frac, std::max(8, inner - 12), color)
-				+ Theme::c("main_fg") + fmt::format(" {:>5.1f}%", frac * 100.0) + Fx::reset;
+				+ colour("main_fg") + fmt::format(" {:>5.1f}%", frac * 100.0) + Fx::reset;
 			++row;
 		}
 		else {
-			out += at(row) + Theme::c("inactive_fg") + "reader unmeasured" + Fx::reset;
+			out += at(row) + colour("inactive_fg") + "reader unmeasured" + Fx::reset;
 			++row;
 		}
 
 		// -- siphon and boost, side by side on one line each. These are the two
 		// paths that move work; one transports, one claims growth.
 		if (not r.siphon_status.empty()) {
-			const string color = r.siphon_status == "sent" ? Theme::c("cpu_start")
-				: r.siphon_status == "refused" ? Theme::c("temp_mid") : Theme::c("inactive_fg");
-			out += at(row) + Theme::c("main_fg") + "siphon" + Fx::reset
+			const string color = r.siphon_status == "sent" ? colour("cpu_start")
+				: r.siphon_status == "refused" ? colour("temp_mid") : colour("inactive_fg");
+			out += at(row) + colour("main_fg") + "siphon" + Fx::reset
 				+ color + " " + r.siphon_status + Fx::reset;
 			if (r.siphon_sent)
-				out += Theme::c("inactive_fg") + fmt::format("  {:.0f} units", *r.siphon_sent) + Fx::reset;
+				out += colour("inactive_fg") + fmt::format("  {:.0f} units", *r.siphon_sent) + Fx::reset;
 			++row;
 		}
 		if (not r.boost_status.empty()) {
 			const bool fired = r.boost_status == "fired";
-			const string color = fired ? Theme::c("proc_misc") : Theme::c("inactive_fg");
-			out += at(row) + Theme::c("main_fg") + "boost" + Fx::reset
+			const string color = fired ? colour("proc_misc") : colour("inactive_fg");
+			out += at(row) + colour("main_fg") + "boost" + Fx::reset
 				+ color + " " + r.boost_status + Fx::reset;
 			if (r.boost_total)
-				out += Theme::c("inactive_fg") + fmt::format("  rate {:.2f}", *r.boost_total) + Fx::reset;
+				out += colour("inactive_fg") + fmt::format("  rate {:.2f}", *r.boost_total) + Fx::reset;
 			++row;
 		}
 
 		// -- fabric capacity, with its graph. This is the model quantity, and the
 		// graph is what distinguishes "growing" from "high".
 		if (r.fabric_usable) {
-			out += at(row) + Theme::c("main_fg") + "fabric" + Fx::reset
-				+ Theme::c("net_box") + fmt::format(" {:.2f} usable", *r.fabric_usable) + Fx::reset;
+			out += at(row) + colour("main_fg") + "fabric" + Fx::reset
+				+ colour("net_box") + fmt::format(" {:.2f} usable", *r.fabric_usable) + Fx::reset;
 			if (r.fabric_peers)
-				out += Theme::c("inactive_fg") + fmt::format("  {} peers", *r.fabric_peers) + Fx::reset;
+				out += colour("inactive_fg") + fmt::format("  {} peers", *r.fabric_peers) + Fx::reset;
 			++row;
 		}
 
 		// -- deadline and overhead, the machine-facing pair.
 		if (r.deadline_tasks) {
 			const auto misses = r.deadline_misses.value_or(0);
-			const string color = misses > 0 ? Theme::c("temp_end") : Theme::c("main_fg");
-			out += at(row) + Theme::c("main_fg") + "deadline" + Fx::reset
+			const string color = misses > 0 ? colour("temp_end") : colour("main_fg");
+			out += at(row) + colour("main_fg") + "deadline" + Fx::reset
 				+ color + fmt::format(" {} tasks", *r.deadline_tasks) + Fx::reset
-				+ Theme::c("inactive_fg") + fmt::format("  {} misses", misses) + Fx::reset;
+				+ colour("inactive_fg") + fmt::format("  {} misses", misses) + Fx::reset;
 			++row;
 		}
 		if (r.overhead_ratio and r.overhead_bound) {
 			const double frac = *r.overhead_bound > 0 ? *r.overhead_ratio / *r.overhead_bound : 0.0;
-			const string color = frac >= 1.0 ? Theme::c("temp_end") : Theme::c("main_fg");
-			out += at(row) + Theme::c("main_fg") + "overhead" + Fx::reset
+			const string color = frac >= 1.0 ? colour("temp_end") : colour("main_fg");
+			out += at(row) + colour("main_fg") + "overhead" + Fx::reset
 				+ color + fmt::format(" {:.1f}%", *r.overhead_ratio * 100.0) + Fx::reset
-				+ Theme::c("inactive_fg") + fmt::format(" of {:.0f}% bound", *r.overhead_bound * 100.0) + Fx::reset;
+				+ colour("inactive_fg") + fmt::format(" of {:.0f}% bound", *r.overhead_bound * 100.0) + Fx::reset;
 			++row;
 		}
 
@@ -278,7 +305,7 @@ namespace Fabric {
 		else if (not r.reader_reason.empty()) reason = r.reader_reason;
 		else if (not r.siphon_reason.empty() and r.siphon_status != "sent") reason = r.siphon_reason;
 		if (not reason.empty() and reason_row > row) {
-			out += Mv::to(reason_row, x + 2) + Theme::c("inactive_fg")
+			out += Mv::to(reason_row, x + 2) + colour("inactive_fg")
 				+ fit(reason, inner) + Fx::reset;
 		}
 

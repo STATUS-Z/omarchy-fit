@@ -36,6 +36,9 @@ tab-size = 4
 #include "btop_shared.hpp"
 #include "btop_theme.hpp"
 #include "btop_tools.hpp"
+// omafit 2.0: the fabric box's geometry lives beside the other boxes' so the layout
+// stays in one place.
+#include "omafit_fabric.hpp"
 
 using std::array;
 using std::clamp;
@@ -2300,8 +2303,32 @@ namespace Draw {
 		}
 	#endif
 		Mem::shown = boxes.contains("mem");
+		// omafit 2.0: the execution-plane box is shown when its name is in the box
+		// list, exactly like every other box, so it can be toggled from the menu and
+		// from btop.conf without any new mechanism.
+		Fabric::shown = boxes.contains("fabric");
 		Net::shown = boxes.contains("net");
 		Proc::shown = boxes.contains("proc");
+
+		// omafit 2.0: the fabric box claims a band at the bottom, and the machine
+		// boxes are shortened *before* they are positioned so the layout arithmetic
+		// accounts for it.
+		//
+		// Doing this after positioning is what made the box invisible for several
+		// builds: the geometry was valid (x=1 y=31 h=14 on a 44-row terminal) but the
+		// proc and net boxes had already been placed over those same rows, so the
+		// fabric box drew first and was painted over. Shrinking afterwards changed the
+		// numbers without moving anything.
+		if (Fabric::shown) {
+			Fabric::width = Term::width;
+			Fabric::height = std::clamp(
+				static_cast<int>(std::ceil(static_cast<double>(Term::height) * Fabric::height_p / 100.0)),
+				Fabric::min_height,
+				std::max(Fabric::min_height, Term::height / 3));
+			Fabric::x = 1;
+			Fabric::y = Term::height - Fabric::height + 1;
+			Fabric::redraw = true;
+		}
 
 		//* Calculate and draw cpu box outlines
 		if (Cpu::shown) {
@@ -2324,6 +2351,12 @@ namespace Draw {
 			if (height <= Term::height-gpus_extra_height) height += gpus_extra_height;
 		#else
 			height = max(8, (int)ceil((double)Term::height * (trim(boxes) == "cpu" ? 100 : height_p) / 100));
+			// Reserve the fabric band before anything is positioned. Every box below
+			// derives its height from `Term::height` and the boxes above it, so a
+			// reservation made after positioning changes numbers without moving
+			// anything -- which is why the fabric box was invisible for several
+			// builds while reporting a perfectly valid rectangle.
+			if (Fabric::shown) height = max(8, height - Fabric::height);
 		#endif
 			x = 1;
 			y = cpu_bottom ? Term::height - height + 1 : 1;
@@ -2439,6 +2472,7 @@ namespace Draw {
 			height = floor(static_cast<double>(Term::height) * (100 - Net::height_p * Net::shown*4 / ((Gpu::shown != 0 and Cpu::shown) + 4)) / 100) - Cpu::height - Gpu::total_height;
 		#else
 			height = floor(static_cast<double>(Term::height) * (100 - Cpu::height_p * Cpu::shown - Net::height_p * Net::shown) / 100);
+			if (Fabric::shown) height = max(6, height - Fabric::height);
 		#endif
 			x = (proc_left and Proc::shown) ? Term::width - width + 1: 1;
 			if (mem_below_net and Net::shown)
@@ -2537,6 +2571,7 @@ namespace Draw {
 			height = Term::height - Cpu::height - Gpu::total_height;
 		#else
 			height = Term::height - Cpu::height;
+			if (Fabric::shown) height = max(6, height - Fabric::height);
 		#endif
 			x = proc_left ? 1 : Term::width - width + 1;
 		#ifdef GPU_SUPPORT
@@ -2547,5 +2582,6 @@ namespace Draw {
 			select_max = height - 3;
 			box = createBox(x, y, width, height, Theme::c("proc_box"), true, "proc", "", 4);
 		}
+
 	}
 }

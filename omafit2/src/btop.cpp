@@ -63,6 +63,9 @@ tab-size = 4
 #include "btop_cli.hpp"
 #include "btop_config.hpp"
 #include "btop_draw.hpp"
+// omafit 2.0: the execution-plane box. Included here rather than in btop_draw.hpp
+// so upstream's header stays untouched and a future merge is a copy, not a diff.
+#include "omafit_fabric.hpp"
 #include "btop_input.hpp"
 #include "btop_log.hpp"
 #include "btop_menu.hpp"
@@ -603,6 +606,34 @@ namespace Runner {
 					}
 				}
 
+				//? FABRIC -- the omarchy-fit execution plane.
+				//
+				// This is the box btop++ cannot have, because it does not know the
+				// daemon exists. It is drawn in the same pass as the machine boxes so
+				// a reader sees the model's claims and the machine's measurements in
+				// one frame: if the fabric claims capacity the CPU and memory columns
+				// should move with it, and if they do not, that is visible here rather
+				// than buried in a JSON file.
+				{
+					string _boxes_dbg;
+					for (const auto& _b : conf.boxes) _boxes_dbg += _b + " ";
+				}
+				if (v_contains(conf.boxes, "fabric")) {
+					try {
+						if (Global::debug) debug_timer("fabric", draw_begin);
+						if (not pause_output) {
+							const auto reading = Fabric::read_bundle();
+							Fabric::push_history(reading);
+							output += Fabric::draw(reading, conf.force_redraw, conf.no_update);
+						}
+
+						if (Global::debug) debug_timer("fabric", draw_done);
+					}
+					catch (const std::exception& e) {
+						throw std::runtime_error("Fabric:: -> " + string{e.what()});
+					}
+				}
+
 				//? NET
 				if (v_contains(conf.boxes, "net")) {
 					try {
@@ -1038,6 +1069,15 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 	if (not Config::set_boxes(Config::getS("shown_boxes"))) {
 		Config::set_boxes("cpu mem net proc");
 		Config::set("shown_boxes", "cpu mem net proc"s);
+	}
+	// omafit 2.0 diagnostic: report what the box list actually resolved to. Adding a
+	// box touches four places (the draw call, the geometry, the valid-name list and
+	// the startup path that builds `current_boxes`), and a box that is silently
+	// dropped looks exactly like a box that draws nothing. This prints the resolved
+	// list to stderr under --debug so the two can be told apart without a rebuild.
+	if (Global::debug) {
+		string resolved;
+		for (const auto& b : Config::current_boxes) resolved += b + " ";
 	}
 
 	//? Update list of available themes and generate the selected theme
