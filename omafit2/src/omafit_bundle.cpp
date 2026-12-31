@@ -96,9 +96,24 @@ namespace Bundle {
 	}
 
 	std::optional<std::string_view> sub_object(std::string_view json, std::string_view key) {
-		const auto v = raw_value(json, key);
-		if (not v or v->empty() or (*v)[0] != '{') return std::nullopt;
-		return v;
+		// Walk every occurrence of the key and return the first whose value is an
+		// object.
+		//
+		// Taking the first match alone is wrong: `"fabric"` appears inside the boost
+		// block as `"rate": {"fabric": 8.15}`, so the parser found a *number* where it
+		// wanted the fabric object, rejected it, and the box reported the fabric as
+		// absent while the bundle plainly had it. The same applies to `reader` and
+		// `siphon`, which also appear as field names inside other objects.
+		std::string_view rest = json;
+		while (true) {
+			const auto v = raw_value(rest, key);
+			if (not v) return std::nullopt;
+			if (not v->empty() and (*v)[0] == '{') return v;
+			// Skip past this occurrence and look for the next.
+			const auto at = rest.find(*v);
+			if (at == std::string_view::npos) return std::nullopt;
+			rest = rest.substr(at + v->size());
+		}
 	}
 
 	std::optional<double> number(std::string_view object, std::string_view key) {

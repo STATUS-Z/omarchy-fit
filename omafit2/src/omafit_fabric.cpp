@@ -115,7 +115,18 @@ namespace Fabric {
 		// Trim a reason string to the box width. `uresize` handles wide characters,
 		// which a reason string can contain: the bundle's reasons use U+22A5.
 		string fit(const string& s, const int cells) {
-			if (cells <= 0) return "";			return uresize(s, static_cast<size_t>(cells));
+			if (cells <= 0) return "";
+			return uresize(s, static_cast<size_t>(cells));
+		}
+
+		// How many sparkline cells fit on a line that already uses `used` columns.
+		//
+		// The sparkline must not write past the right border: doing so wraps onto the
+		// next row and overwrites whatever is drawn there, which is how the fabric line
+		// disappeared while still being "drawn".
+		int spark_cells(const int inner, const int used) {
+			const int left = inner - used - 1;
+			return left >= 3 ? left : 0;
 		}
 	} // namespace
 
@@ -234,7 +245,12 @@ namespace Fabric {
 		// needs to say everything it knows. Giving it fewer made the coverage check
 		// fail: `usable` and `peers` were drawn past the bottom border and clipped, so
 		// two measured fields appeared on no screen at all.
-		constexpr int content_rows = 9;
+		//
+		// Nine is the *content* height. The caller draws a border above and below, so
+		// the box occupies eleven rows; asking for nine total gave ten and the last two
+		// lines fell outside, which is why the fabric line vanished again after the
+		// sparklines were added.
+		constexpr int content_rows = 11;
 		if (spare < 4) return 0;              // no room for a box worth drawing
 		if (spare < content_rows) return spare;  // whatever is left, down to four
 		// Plenty of room: at most a quarter of the screen. The CPU box needs 40% to
@@ -341,7 +357,7 @@ namespace Fabric {
 				out += colour("inactive_fg") + fmt::format("  {:.0f} units", *r.siphon_sent) + Fx::reset;
 			// The shape beside the number: units moved per window, so a siphon that
 			// says "sent" but is flat reads as idle rather than busy.
-			out += spark(siphon_history, std::max(0, inner - 34), "net_box");
+			out += spark(siphon_history, spark_cells(inner, 30), "net_box");
 			++row;
 		}
 		if (not r.boost_status.empty()) {
@@ -354,12 +370,15 @@ namespace Fabric {
 			// The growth claim over time. A boost that fires every window with a flat
 			// rate is the "consumption without production" case the daemon's own reason
 			// text describes, and the shape makes that visible without reading it.
-			out += spark(boost_history, std::max(0, inner - 34), "proc_misc");
+			//
+			// The width is clamped to what is left on the line. Without the clamp the
+			// sparkline wrote past the right border and wrapped onto the *next* row,
+			// overwriting the fabric line -- which is why `usable` and `peers` were in
+			// the bundle, drawn, and on no screen.
+			out += spark(boost_history, spark_cells(inner, 34), "proc_misc");
 			++row;
 		}
 
-		// -- fabric capacity, with its graph. This is the model quantity, and the
-		// graph is what distinguishes "growing" from "high".
 		// -- fabric capacity, with its graph. This is the model quantity, and the
 		// graph is what distinguishes "growing" from "high".
 		//
@@ -385,7 +404,7 @@ namespace Fabric {
 				+ colour("inactive_fg") + fmt::format("  {} misses", misses) + Fx::reset;
 			// Misses over time. A deadline row that says "0 misses" is a claim about the
 			// past, and the shape is what shows whether that has been true throughout.
-			out += spark(deadline_history, std::max(0, inner - 40), "proc_box");
+			out += spark(deadline_history, spark_cells(inner, 36), "proc_box");
 			++row;
 		}
 		if (r.overhead_ratio and r.overhead_bound) {
@@ -396,7 +415,7 @@ namespace Fabric {
 				+ colour("inactive_fg") + fmt::format(" of {:.0f}% bound", *r.overhead_bound * 100.0) + Fx::reset;
 			// The daemon's own cost over time: the number that says whether this
 			// monitor is the problem it is watching for.
-			out += spark(overhead_history, std::max(0, inner - 46), "title");
+			out += spark(overhead_history, spark_cells(inner, 42), "title");
 			++row;
 		}
 
