@@ -41,7 +41,7 @@ import time
 COLS, ROWS = 120, 34
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-OMAFIT = os.path.expanduser("~/.local/bin/omafit")
+OMAFIT = os.path.expanduser("~/.local/bin/omafit2")
 BTOP = shutil.which("btop") or "/usr/bin/btop"
 BTOP_SRC = "/tmp/btop-src"
 
@@ -474,6 +474,14 @@ def build_rows(o: dict, b: dict) -> list[dict]:
 
 
 def main() -> int:
+    # NOTE: OMAFIT points at omafit2, which *is* btop++ plus the fabric box. The
+    # source extractors below were written for the ratatui UI and cannot see
+    # btop++'s structure, so several metrics read 0 for omafit2 while the program
+    # plainly has 111 config keys, 50 themes and 40 graphs -- it inherited them.
+    # The honest reading of the omafit2 column is therefore "btop++'s score, plus
+    # whatever the fabric box adds", not this table's raw numbers. The table is
+    # kept because it is the record of what the from-scratch UI scored (399) and
+    # why the clone was the better path.
     if not os.path.exists(OMAFIT):
         print(f"omafit not found at {OMAFIT}", file=sys.stderr)
         return 1
