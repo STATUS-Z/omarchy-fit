@@ -435,8 +435,13 @@ class ExecutionPlane:
             worst_latency_ns=int(getattr(self, "_deadline_worst_ns", 0) or 0),
         )
         if not inherited:
+            # Name what actually arrived, not just that it was empty. Four CI runs
+            # reported this reason while the daemon's environment demonstrably held a
+            # valid pid, and each investigation could only infer which side was wrong.
             delta.reasons.setdefault(
-                "deadline", "no deadline configured for any tracked pid")
+                "deadline",
+                f"no deadline configured for any tracked pid "
+                f"(received {len(deadlines or {})} deadline(s))")
 
     def _tick_thermal(self, delta: BundleDelta, deadlines: dict[int, int] | None,
                       graph) -> None:
