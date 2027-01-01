@@ -26,6 +26,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 import config
 import proofs
@@ -33,9 +34,9 @@ import proofs
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
-def _run(cmd: list[str], timeout: int = 600) -> tuple[int, str]:
+def _run(cmd: list[str], timeout: int = 600, cwd: str | None = None) -> tuple[int, str]:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
         return proc.returncode, (proc.stdout + proc.stderr).strip()
     except subprocess.TimeoutExpired:
         return 1, f"timed out after {timeout}s"
@@ -45,16 +46,44 @@ def _run(cmd: list[str], timeout: int = 600) -> tuple[int, str]:
 
 def check_build(report: dict) -> bool:
     """Build the BPF object. A failure here is a real failure, not a skip."""
-    code, out = _run([os.path.join(ROOT, "bpf", "build.sh")], timeout=300)
-    obj = os.path.join(ROOT, "bpf", "npc.o")
+    # The row must always be written, even when the build cannot be attempted. An
+    # exception escaping here left `build: {}` in the report, and the harness rejected it
+    # as "failed with no reason: an unmeasured row must name why" -- correct, but it hid
+    # the actual cause behind a second-order complaint.
+    #
+    # `cwd` is the bpf directory, not the repo root. `build.sh` generates `vmlinux.h` with
+    # a `python3 - "$VMLINUX.raw" "$VMLINUX"` heredoc whose paths are relative, so running
+    # it from elsewhere made that step raise a traceback and exit 1 -- while the same
+    # script succeeded when invoked by hand from `bpf/`. That difference is why this
+    # looked like a broken build rather than a broken invocation.
+    bpf_dir = os.path.join(ROOT, "bpf")
+    try:
+        code, out = _run([os.path.join(bpf_dir, "build.sh")], timeout=300, cwd=bpf_dir)
+    except Exception as exc:  # noqa: BLE001
+        report["build"] = {
+            "ok": False,
+            "object": False,
+            "size": 0,
+            "tail": [],
+            "reason": f"the BPF build could not be run: {type(exc).__name__}: {exc}",
+        }
+        return False
+
+    obj = os.path.join(bpf_dir, "npc.o")
     built = os.path.exists(obj)
+    tail = out.splitlines()[-3:] if out else []
+    ok = code == 0 and built
     report["build"] = {
-        "ok": code == 0 and built,
+        "ok": ok,
         "object": built,
         "size": os.path.getsize(obj) if built else 0,
-        "tail": out.splitlines()[-3:] if out else [],
+        "tail": tail,
+        "reason": "" if ok else (
+            f"bpf/build.sh exited {code} and {'produced' if built else 'did not produce'} "
+            f"npc.o; tail: {' | '.join(tail) if tail else '(no output)'}"
+        ),
     }
-    return code == 0 and built
+    return ok
 
 
 def check_contract(report: dict) -> bool:
@@ -1170,10 +1199,28 @@ def check_conservation(report: dict) -> bool:
 
     Refuses rather than passes when either term is unmeasured: an unmeasured
     inequality is not a satisfied one, and this row exists to make that visible.
+
+    It waits, briefly, for the bundle to become measurable. The siphon only records
+    `units` on a tick where it actually moved something, and on a fresh install the
+    first ticks classify a workload and open the fabric before there is anything to
+    move. Reading once right after `apply.sh` produced
+    "work_out unmeasured: the bundle carries no completed-unit count" in CI -- a
+    correct refusal, but of a state that resolves itself in a few seconds.
+
+    The wait is bounded and it does not weaken the refusal: if the bundle is still
+    unmeasurable after the window, the row fails with the same reason it would have
+    given immediately.
     """
     import conservation
 
     measured = conservation.measure()
+    if not measured.measured:
+        deadline = time.time() + 60.0
+        while time.time() < deadline:
+            time.sleep(2.0)
+            measured = conservation.measure()
+            if measured.measured:
+                break
 
     report["conservation"] = {
         "ok": measured.ok,
