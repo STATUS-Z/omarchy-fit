@@ -65,7 +65,28 @@ def mode_transport(report: dict) -> bool:
     backend = transport.backend()
     measured = fabric.measure_peers(backend, peers=3, tau_ns=config.T2_NS)
 
-    taus = [10_000_000, 5_000_000, 2_000_000, 500_000]
+    # The taus must straddle the measured curve, so they are derived from it rather than
+    # fixed. They used to be `[10ms, 5ms, 2ms, 500us]`, which assumed a curve whose
+    # latencies spanned milliseconds. Once the latencies became *measured* instead of a
+    # 900,000 ns formula, loopback delivered in tens of microseconds and every fixed tau
+    # included every point -- so all four `V_t` values were identical, `clips` was False,
+    # and this gate failed intermittently depending on how fast the machine happened to
+    # be that tick.
+    #
+    # A gate whose thresholds do not bracket the thing it measures is not measuring it.
+    latencies = sorted(
+        point.latency_ns for m in measured.measurements for point in m.curve.points
+    )
+    if latencies:
+        # Four cuts spread across the observed range: below the fastest point, inside the
+        # distribution twice, and above the slowest. Clipping is then guaranteed to be
+        # observable rather than incidental.
+        lo, hi = latencies[0], latencies[-1]
+        span = max(1, hi - lo)
+        taus = [lo // 2 or 1, lo + span // 3, lo + (2 * span) // 3, hi + 1]
+        taus = sorted(set(taus), reverse=True)
+    else:
+        taus = [10_000_000, 5_000_000, 2_000_000, 500_000]
     values = [measured.usable_capacity(t) for t in taus]
     monotone = all(a >= b for a, b in zip(values, values[1:]))
     clips = len(set(round(v, 6) for v in values)) > 1

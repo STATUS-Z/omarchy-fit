@@ -1661,6 +1661,41 @@ def check_power(report: dict) -> bool:
 
 def check_gates(report: dict, run: bool) -> bool:
     """The unprivileged gate suite, plus the privileged ones when asked."""
+    # The daemon must be running before the suite is meaningful. Every transport and
+    # fabric row measures the *live* bundle, so a stopped daemon makes them fail with a
+    # reason that looks like a code defect. Reproduced: with `omarchy-fit` stopped,
+    # `verify_all.py all` reports `transport: FALSE`.
+    #
+    # This matters because the wiring scorecard deliberately stops the daemon for its
+    # honesty test. Running it concurrently with `make full-delta` produced an
+    # intermittent failure that cost several rounds of investigation, and the fix is to
+    # say so rather than to leave a reader guessing.
+    try:
+        active = subprocess.run(["systemctl", "is-active", "omarchy-fit"],
+                                capture_output=True, text=True, timeout=10
+                                ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        active = "unknown"
+    # A row, not a bare string: the harness rejects a non-object row with
+    # `row is not an object`, which is exactly what happened when this was assigned as a
+    # plain string and `make check` started reporting `ok: False` with no failing row to
+    # point at.
+    report["daemon"] = {
+        "ok": active == "active",
+        "state": active,
+        "reason": "" if active == "active" else f"omarchy-fit is {active!r}",
+    }
+    if active != "active":
+        report["gates"] = {
+            "ok": False,
+            "overall": False,
+            "reason": (f"omarchy-fit is {active!r}, not active; the transport and fabric "
+                       "rows measure the live bundle and cannot pass without it. Start "
+                       "the unit and re-run -- and do not run the wiring scorecard "
+                       "concurrently, because its honesty test stops the daemon."),
+        }
+        return False
+
     code, out = _run([sys.executable, os.path.join(ROOT, "verify_all.py"), "all", "--json"])
     try:
         parsed = json.loads(out)
