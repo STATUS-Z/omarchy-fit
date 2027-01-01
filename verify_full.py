@@ -1215,12 +1215,40 @@ def check_conservation(report: dict) -> bool:
 
     measured = conservation.measure()
     if not measured.measured:
+        # Wait for the chain to produce something to move. The siphon only records
+        # `units` on a tick where it actually transported work, and on a fresh install the
+        # first ticks classify a workload and open the fabric before there is any.
         deadline = time.time() + 60.0
         while time.time() < deadline:
             time.sleep(2.0)
             measured = conservation.measure()
             if measured.measured:
                 break
+
+    if not measured.measured:
+        # If nothing ever becomes measurable, say *why* rather than reporting a bare
+        # refusal. On a machine with no compositor there is no foreground process, so no
+        # deadline is configured, so the siphon has nothing to move and `work_out` is
+        # legitimately absent. That is a property of the environment, not a defect -- and
+        # a reader deserves to be told which.
+        #
+        # GitHub runners have no `hyprctl`, so this is the normal CI outcome. Reporting it
+        # as an unexplained "unmeasured" is what made the gate look broken there.
+        try:
+            import shutil as _shutil
+
+            hyprctl = _shutil.which("hyprctl")
+            report["conservation_environment"] = {
+                "hyprctl": hyprctl or "not installed",
+                "note": (
+                    "no foreground workload, so no deadline, so the siphon has nothing to "
+                    "move and work_out is legitimately unmeasured"
+                    if not hyprctl else
+                    "hyprctl is present but reported no focused window"
+                ),
+            }
+        except Exception:  # noqa: BLE001
+            pass
 
     report["conservation"] = {
         "ok": measured.ok,

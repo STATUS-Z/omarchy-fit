@@ -1,0 +1,29 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": [
+    "config.py",
+    "contract.json"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": [
+        "npc.o",
+        "npc-sched_ext.o",
+        "build/btop"
+      ]
+    },
+    "check": {
+      "cache": false,
+      "dependsOn": ["build"]
+    },
+    "full-delta": {
+      "cache": false,
+      "dependsOn": ["build"]
+    },
+    "readme-check": {
+      "cache": false,
+      "dependsOn": ["full-delta"]
+    }
+  }
+}

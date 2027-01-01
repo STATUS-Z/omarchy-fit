@@ -35,8 +35,29 @@ jobs:
       - name: Install BPF build dependencies
         run: |
           sudo apt-get update
+          # `pahole` is not optional: bpf/build.sh generates vmlinux.h from BTF with it,
+          # and without it the build fails with "missing dependency: pahole". The gate
+          # reported exactly that once the build row started naming its reason.
           sudo apt-get install -y clang llvm libbpf-dev linux-tools-common \
-            linux-tools-generic bpftool
+            linux-tools-generic bpftool dwarves pahole
+
+      - name: Install turbo
+        run: npm install --global turbo@^2.0.0
+
+      # Restore the two expensive build artifacts instead of rebuilding them. Between
+      # them the eBPF objects (~75 s of clang) and omafit2 (~5 min of btop++) are most of
+      # a 20-minute run. Turborepo hashes the *inputs* of each package, so a change to
+      # bpf/npc.bpf.c rebuilds only the BPF object and leaves omafit2 cached.
+      #
+      # The cache key includes the OS and architecture through turbo's own hashing, so a
+      # runner image change invalidates it rather than restoring an incompatible object.
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bpf/**', 'omafit2/src/**', 'omafit2/include/**', 'omafit2/CMakeLists.txt', 'turbo.json', 'package.json') }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Run the full delta
         # `sudo` because the harness opens BPF maps and writes cgroups. The
@@ -62,6 +83,16 @@ jobs:
           sleep 15
           sudo systemctl is-active omarchy-fit || echo "daemon is not active"
           sudo -E env "PATH=$PATH" make full-delta
+
+      # Save the cache even when the gate fails: the builds are valid regardless of
+      # whether a downstream measurement row passed, and throwing them away means the
+      # next run pays the full 20 minutes again.
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bpf/**', 'omafit2/src/**', 'omafit2/include/**', 'omafit2/CMakeLists.txt', 'turbo.json', 'package.json') }}
 
       - name: Upload the report
         if: always()

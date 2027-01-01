@@ -1,6 +1,14 @@
-.PHONY: check full-delta install readme clean dist
+.PHONY: check full-delta install readme clean dist build
 
 PYTHON ?= python3
+# Turborepo caches the two expensive artifacts: the eBPF objects (~75 s of clang) and
+# omafit2 (~5 min of btop++). Both are keyed on their *inputs*, so editing the BPF
+# program rebuilds only that and leaves btop++ cached.
+TURBO ?= npx turbo
+
+# Build both cacheable artifacts through turbo.
+build:
+	$(TURBO) run build
 # The harness needs root for the BPF map, the cgroup writes, and the privileged
 # gates. `make full-delta` therefore re-executes itself under sudo rather than
 # running the harness unprivileged and reporting a dozen spurious failures.
