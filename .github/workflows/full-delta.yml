@@ -93,13 +93,32 @@ jobs:
           sudo systemctl daemon-reload
           sudo systemctl restart omarchy-fit || true
 
+          # Prove the override reached the daemon before trusting any downstream row.
+          # Without this the gate reported a green `conservation` on a zero-zero
+          # comparison, because the siphon never moved anything -- the override had not
+          # taken effect and nothing said so.
+          sleep 3
+          MAIN=$(systemctl show omarchy-fit -p MainPID --value)
+          echo "daemon main pid: $MAIN"
+          sudo tr '\0' '\n' < "/proc/$MAIN/environ" | grep OMARCHY_FIT_FOREGROUND_PID \
+            || echo "WARNING: the override is not in the daemon environment"
+          echo "workload alive: $(test -d /proc/$WORKLOAD_PID && echo yes || echo no)"
+
           # Give the first ticks time to measure the fabric, classify the workload, and
-          # move a unit through the siphon.
+          # move a unit through the siphon. Poll the bundle for evidence rather than
+          # sleeping a guessed interval: `conservation` needs `siphon.units` to be
+          # recorded, which only happens on a tick that actually moved something.
           for i in $(seq 1 30); do
             sudo systemctl is-active --quiet omarchy-fit && break
             sleep 2
           done
-          sleep 20
+          for i in $(seq 1 45); do
+            if sudo grep -q '"status": "sent"' /var/lib/omarchy-fit/bundle.json 2>/dev/null; then
+              echo "siphon has moved work after ~$((i*2))s"
+              break
+            fi
+            sleep 2
+          done
           sudo systemctl is-active omarchy-fit || echo "daemon is not active"
           sudo -E env "PATH=$PATH" make full-delta
 

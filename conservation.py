@@ -191,6 +191,24 @@ def measure(bundle: dict | None = None) -> Conservation:
 
     slack = capacity_in - work_out
     conserved = work_out <= capacity_in
+
+    # `0 <= 0` is not conservation, it is an absence of both terms. CI reported exactly
+    # that as a pass: work_out=0.0, capacity_in=0.0, ok=True. The inequality held
+    # trivially because nothing was measured on either side -- the siphon moved nothing
+    # and the fabric offered nothing -- which is the silent-default failure this project
+    # exists to prevent, wearing a green tick.
+    #
+    # A gate that passes when both sides are zero is a gate that cannot distinguish "the
+    # machine is fine" from "the machine told me nothing".
+    if capacity_in <= 0.0 and work_out <= 0.0:
+        return Conservation(
+            ok=False, work_out=work_out, capacity_in=capacity_in,
+            source_zero=absent, generator_scan=scan, capacity_origin=origin,
+            reason=("both terms are zero: the fabric offered no usable capacity and the "
+                    "siphon moved nothing, so there is no inequality to check. This is "
+                    "an absence, not a pass"),
+        )
+
     ok = bool(conserved and absent)
 
     reason = ""
