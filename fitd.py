@@ -563,6 +563,16 @@ class Fit:
         self.foreground = pid
         name = self.proc_name(pid) if pid else None
 
+        # Announce the foreground resolution while an override is configured. Five CI
+        # runs reported "received 0 deadline(s)" while the environment held a valid pid
+        # and /proc showed it alive, and every investigation could only infer which layer
+        # was dropping it. One line per tick, only when an override is set, makes the
+        # answer a fact instead of an inference -- and it is silent on a normal desktop.
+        if os.environ.get("OMARCHY_FIT_FOREGROUND_PID"):
+            print(f"omarchy-fit: foreground_pid() -> {pid!r} "
+                  f"(override {os.environ['OMARCHY_FIT_FOREGROUND_PID']!r})",
+                  file=sys.stderr, flush=True)
+
         # The execution plane does not depend on a focused window. Running it
         # before the early return is what makes bundle.json a full-delta document
         # even when nothing is focused, which is the normal state on a headless
