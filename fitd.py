@@ -461,6 +461,20 @@ class Fit:
         return True
 
     def setup(self):
+        # Announce the foreground override at startup, or its absence. The override was
+        # demonstrably present in this process's environment and the bundle still
+        # reported no deadline, so the question is not whether systemd passed it but
+        # whether this process can act on it. One line at startup answers that without
+        # another round of inference.
+        override = os.environ.get("OMARCHY_FIT_FOREGROUND_PID", "").strip()
+        if override:
+            exists = os.path.isdir(f"/proc/{override}")
+            print(f"omarchy-fit: foreground override {override!r} "
+                  f"(proc exists: {exists})", file=sys.stderr, flush=True)
+        else:
+            print("omarchy-fit: no foreground override; using the compositor",
+                  file=sys.stderr, flush=True)
+
         try:
             os.makedirs(config.STATE, exist_ok=True)
         except OSError:
