@@ -162,6 +162,15 @@ namespace Fabric {
 		std::optional<long long> fabric_peers;
 		std::optional<bool> fabric_reachable;
 		std::string fabric_backend;
+		// The pair that makes clipping observable: every unit measured, and how much
+		// arrived after the deadline and contributed nothing. A zero `clipped` at the
+		// configured 1500 ms tau is a fact about loopback, not a success -- and without
+		// these two rows the screen could not tell "clipped correctly" from "the bound
+		// never bit".
+		std::optional<double> fabric_total;
+		std::optional<double> fabric_clipped;
+		std::optional<long long> fabric_tau_ns;
+		std::optional<long long> fabric_derived_tau_ns;
 
 		// ---- deadline: what the machine was asked to meet.
 		std::optional<long long> deadline_t2_ns;

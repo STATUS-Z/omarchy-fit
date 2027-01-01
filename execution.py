@@ -649,6 +649,26 @@ class ExecutionPlane:
             if result.status == "fired" and not traj["ok"] and traj["reason"]:
                 result.reason = (result.reason + "; " if result.reason else "") + traj["reason"]
 
+            # `B*`, the boost above which growth outruns consumption.
+            #
+            # It was computed only by `verify_boost.py`, so the live bundle carried
+            # `sustain_threshold: null` on every tick -- a published field that nothing
+            # ever filled. The closed form is a property of the configured exponents, not
+            # of the sample, so it can be reported every tick; the history is passed only
+            # so the model's exponents are checked against observation when there is
+            # enough of it to check.
+            try:
+                import boost as boost_module
+
+                threshold, threshold_why = boost_module.sustain_threshold(
+                    self._boost_history)
+                result.sustain_threshold = threshold
+                if threshold is None:
+                    delta.reasons.setdefault("boost_threshold", threshold_why)
+            except Exception as exc:  # noqa: BLE001
+                delta.reasons.setdefault(
+                    "boost_threshold", f"{type(exc).__name__}: {exc}")
+
             delta.boost = result
             if result.status != "fired":
                 delta.reasons.setdefault(

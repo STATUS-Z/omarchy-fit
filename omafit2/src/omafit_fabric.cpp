@@ -440,6 +440,10 @@ namespace Fabric {
 			r.fabric_peers = Bundle::integer(*o, "peers");
 			r.fabric_reachable = Bundle::boolean(*o, "reachable");
 			r.fabric_backend = Bundle::text(*o, "backend").value_or("");
+			r.fabric_total = Bundle::number(*o, "total");
+			r.fabric_clipped = Bundle::number(*o, "clipped");
+			r.fabric_tau_ns = Bundle::integer(*o, "tau_ns");
+			r.fabric_derived_tau_ns = Bundle::integer(*o, "derived_tau_ns");
 		}
 
 		// ---- deadline
@@ -1059,6 +1063,14 @@ namespace Fabric {
 		}
 		field_bool("  reachable", r.fabric_reachable);
 		if (not r.fabric_backend.empty()) field("  backend", r.fabric_backend);
+		// Clipping, made visible. `clipped` is what arrived after the deadline and
+		// contributed nothing; when it is zero the bound did not bite, and the derived
+		// tau is the bound that would. Showing both is the difference between a deadline
+		// that is doing its job and one that is 1500 ms away from being relevant.
+		field_num("  total", r.fabric_total, "{:.3f}");
+		field_num("  clipped", r.fabric_clipped, "{:.4f}");
+		field_ns("  tau_ns", r.fabric_tau_ns);
+		field_ns("  derived_tau_ns", r.fabric_derived_tau_ns);
 
 		// ---- deadline, with misses over time.
 		if (r.deadline_tasks) {
