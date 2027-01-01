@@ -52,8 +52,16 @@ echo "generating $VMLINUX from BTF"
 mkdir -p "$INCLUDE"
 pahole -F btf --compile 2>/dev/null > "$VMLINUX.raw"
 
-# Strip the two typedefs that collide with clang's builtin. Done in python
-# because the patterns contain characters that make shell quoting fragile.
+# Strip the typedefs that collide with clang's builtin types or that pahole emits
+# without a definition. Done in python because the patterns contain characters that
+# make shell quoting fragile.
+#
+# `single` is the third of this family and was found the hard way: CI reported
+#   vmlinux.h:37333:2: error: unknown type name 'single'
+# on a kernel whose BTF carries a `single` typedef that pahole does not resolve into a
+# usable declaration. Nothing in the BPF program references it, so the declaration is
+# dropped rather than patched -- inventing a definition for a type we do not use would
+# be guessing at the kernel's intent.
 python3 - "$VMLINUX.raw" "$VMLINUX" <<'PY'
 import sys
 
@@ -65,6 +73,9 @@ for line in lines:
     if stripped.startswith("typedef struct __va_list_tag"):
         continue
     if stripped == "typedef __builtin_va_list va_list;":
+        continue
+    # pahole sometimes emits a bare `typedef <T> single;` it cannot define.
+    if stripped.startswith("typedef") and stripped.endswith(" single;"):
         continue
     kept.append(line)
 open(dst, "w", encoding="utf-8").write("".join(kept))
