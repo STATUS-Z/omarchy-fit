@@ -318,7 +318,28 @@ def test_honesty() -> dict:
     finally:
         subprocess.run(["sudo", "-n", "systemctl", "start", "omarchy-fit.service"],
                        capture_output=True)
-        time.sleep(6.0)
+        # Wait for the daemon to be *warm*, not merely started. `systemctl start`
+        # returns as soon as the unit is active, which is before the first tick has
+        # measured the fabric or classified a workload. Six seconds was enough for a tick
+        # but not for the chain: `npc.resident` needs a classification window and
+        # `fabric.usable` needs a measured curve, so a conservation gate running
+        # immediately after this read `usable: 0.0` and `siphon: not_run` and reported an
+        # unmeasured inequality.
+        #
+        # Polling the bundle for a real measurement is the honest wait. A fixed sleep
+        # would be a guess, and the guess was wrong.
+        deadline = time.time() + 45.0
+        while time.time() < deadline:
+            try:
+                with open(BUNDLE, encoding="utf-8") as handle:
+                    doc = json.load(handle)
+                if (doc.get("ticks", 0) > 3
+                        and (doc.get("fabric") or {}).get("usable", 0) > 0
+                        and (doc.get("siphon") or {}).get("status") not in (None, "not_run")):
+                    break
+            except (OSError, ValueError):
+                pass
+            time.sleep(1.0)
     return {
         "ok": stale,
         "saw_stale": stale,

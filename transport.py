@@ -278,7 +278,21 @@ class LocalBackend:
 
     def _socket_for(self, peer: str) -> socket.socket | None:
         if peer in self._sockets:
-            return self._sockets[peer]
+            cached = self._sockets[peer]
+            # A cached socket can outlive its path. `close()` unlinks the files, and a
+            # `RuntimeDirectory` reset on daemon restart removes the whole directory, so
+            # returning the cached object produced
+            # `FileNotFoundError: No such file or directory` on every round trip while
+            # `_socket_for` reported success. Re-binding when the path is gone is the
+            # difference between a stale handle and a working peer.
+            path = os.path.join(self._sock_dir, peer + ".sock")
+            if os.path.exists(path):
+                return cached
+            try:
+                cached.close()
+            except OSError:
+                pass
+            self._sockets.pop(peer, None)
         try:
             os.makedirs(self._sock_dir, exist_ok=True)
             path = os.path.join(self._sock_dir, peer + ".sock")
@@ -388,10 +402,20 @@ class LocalBackend:
         ready = threading.Event()
 
         def acceptor() -> None:
+            # A bounded accept. Without a timeout this thread blocks in `accept()` until
+            # a connection arrives, and when the client side gives up first the thread
+            # never returns -- one leaked thread per failed round trip. Measuring a curve
+            # now runs one echo per bucket, so that leak became 8 buckets x 3 peers per
+            # tick, and the daemon reached 6,950 threads and then
+            # `RuntimeError: can't start new thread` on every fabric measurement.
+            #
+            # A deadline on the listening socket makes the thread exit on its own, so a
+            # missed round trip costs a thread for 250 ms instead of forever.
             try:
+                sock.settimeout(0.25)
                 conn, _ = sock.accept()
                 accepted.append(conn)
-            except OSError:
+            except (OSError, socket.timeout):
                 pass
             finally:
                 ready.set()
