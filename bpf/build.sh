@@ -63,6 +63,7 @@ pahole -F btf --compile 2>/dev/null > "$VMLINUX.raw"
 # dropped rather than patched -- inventing a definition for a type we do not use would
 # be guessing at the kernel's intent.
 python3 - "$VMLINUX.raw" "$VMLINUX" <<'PY'
+import re
 import sys
 
 src, dst = sys.argv[1], sys.argv[2]
@@ -74,8 +75,16 @@ for line in lines:
         continue
     if stripped == "typedef __builtin_va_list va_list;":
         continue
-    # pahole sometimes emits a bare `typedef <T> single;` it cannot define.
-    if stripped.startswith("typedef") and stripped.endswith(" single;"):
+    # pahole sometimes emits a member whose type it never defined. `single` is one such
+    # type: the header then fails with
+    #   vmlinux.h:37659:2: error: unknown type name 'single'
+    # at column 2, which is a *use* inside a struct rather than the typedef itself --
+    # so stripping `typedef ... single;` was not enough and CI kept failing.
+    #
+    # Any line that names `single` as a type is dropped. Nothing in this program
+    # references it, and inventing a definition would be fabricating kernel semantics to
+    # satisfy a compiler.
+    if re.search(r"\bsingle\b", stripped) and stripped.endswith(";"):
         continue
     kept.append(line)
 open(dst, "w", encoding="utf-8").write("".join(kept))
