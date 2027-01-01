@@ -1220,16 +1220,25 @@ def check_conservation(report: dict) -> bool:
     import conservation
 
     measured = conservation.measure()
-    if not measured.measured:
-        # Wait for the chain to produce something to move. The siphon only records
-        # `units` on a tick where it actually transported work, and on a fresh install the
-        # first ticks classify a workload and open the fabric before there is any.
+
+    # Wait for a tick where the siphon actually moved something. `siphon.units` is
+    # per-tick: a tick with nothing to send records 0, and a bundle read at that moment
+    # gives `work_out == capacity_in == 0` -- an absence, not a pass. CI hit exactly
+    # that: the deadline was configured, the workload was alive, and the row still read
+    # zeros because the tick it sampled had moved nothing.
+    #
+    # The wait is bounded, and it does not weaken the refusal: if no tick ever moves a
+    # unit, the row fails with the reason the zero-zero guard gives.
+    if not measured.measured or (measured.work_out <= 0.0 and measured.capacity_in <= 0.0):
         deadline = time.time() + 60.0
         while time.time() < deadline:
             time.sleep(2.0)
-            measured = conservation.measure()
-            if measured.measured:
+            candidate = conservation.measure()
+            if candidate.measured and (candidate.work_out > 0.0
+                                       or candidate.capacity_in > 0.0):
+                measured = candidate
                 break
+            measured = candidate
 
     if not measured.measured:
         # If nothing ever becomes measurable, say *why* rather than reporting a bare
