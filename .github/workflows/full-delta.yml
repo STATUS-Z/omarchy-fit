@@ -134,6 +134,15 @@ jobs:
             sleep 2
           done
           sudo systemctl is-active omarchy-fit || echo "daemon is not active"
+
+          # The daemon's stderr goes to the journal, not this step's stdout, so a startup
+          # message about the override is invisible here. Dump it explicitly: without
+          # this the last four runs each needed another instrumented push to answer the
+          # same question.
+          echo "--- daemon journal ---"
+          sudo journalctl -u omarchy-fit --no-pager -n 20 | grep -iE "foreground|override" || echo "(no foreground line in the journal)"
+          echo "--- end journal ---"
+
           sudo -E env "PATH=$PATH" make full-delta
 
       # Save the cache even when the gate fails: the builds are valid regardless of
