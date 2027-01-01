@@ -41,7 +41,27 @@ jobs:
       - name: Run the full delta
         # `sudo` because the harness opens BPF maps and writes cgroups. The
         # Makefile target writes full_delta_report.json.
-        run: sudo -E env "PATH=$PATH" make full-delta
+        #
+        # The daemon is installed and started first. `conservation`, `life`,
+        # `upgrade_sim`, `transport` and `fabric` all read the *live* bundle, so on a
+        # bare runner they failed with "no readable bundle" -- the gate has been red on
+        # this branch since before the 0.21.0 work, three rows failing for a reason that
+        # had nothing to do with the code under test.
+        #
+        # Installing it means the gate measures what it says it measures. If the unit
+        # cannot start here, the harness now names that instead of letting five rows
+        # fail with unrelated-looking reasons.
+        run: |
+          sudo ./apply.sh || echo "apply.sh reported a problem; the gate will name it"
+          sudo systemctl start omarchy-fit || true
+          # Give the first ticks time to measure the fabric and classify a workload.
+          for i in $(seq 1 30); do
+            sudo systemctl is-active --quiet omarchy-fit && break
+            sleep 2
+          done
+          sleep 15
+          sudo systemctl is-active omarchy-fit || echo "daemon is not active"
+          sudo -E env "PATH=$PATH" make full-delta
 
       - name: Upload the report
         if: always()
