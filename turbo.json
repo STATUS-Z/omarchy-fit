@@ -13,6 +13,12 @@
         "build/btop"
       ]
     },
+    "omafit2#build": {
+      "outputs": ["build/btop"]
+    },
+    "omarchy-fit-bpf#build": {
+      "outputs": ["npc.o", "npc-sched_ext.o"]
+    },
     "check": {
       "cache": false,
       "dependsOn": ["build"]

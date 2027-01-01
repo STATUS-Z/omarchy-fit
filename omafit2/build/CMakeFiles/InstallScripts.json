@@ -1,8 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/home/zanta/Work/omarchy-fit-delta/omafit2/build/cmake_install.cmake",
-		"/home/zanta/Work/omarchy-fit-delta/omafit2/build/src/linux/intel_gpu_top/cmake_install.cmake"
-	],
-	"Parallel" : false
-}
