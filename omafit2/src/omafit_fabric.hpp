@@ -17,6 +17,7 @@
 
 #include <array>
 #include <deque>
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -84,6 +85,66 @@ namespace Fabric {
 		std::optional<double> siphon_capacity_after;
 		std::string siphon_reason;
 
+		// ---- policy: the calm claim. `cpu.weight` as the kernel reports it, and the
+		// bounded experiment that shows the weight arbitrates. `share` is the fraction
+		// of one contended core the high-weight cgroup actually won; `binds` is whether
+		// that matched the weight's prediction. Both are optional because the experiment
+		// is run once at startup and may not have completed on the first tick.
+		std::map<std::string, long long> policy_weights;
+		std::optional<double> policy_arbitration_share;
+		std::optional<double> policy_arbitration_predicted;
+		std::optional<bool> policy_arbitration_binds;
+		std::string policy_arbitration_verdict;
+		std::optional<long long> policy_arbitration_heavy_usec;
+		std::optional<long long> policy_arbitration_light_usec;
+		std::optional<long long> policy_arbitration_heavy_weight;
+		std::optional<long long> policy_arbitration_light_weight;
+		std::optional<double> policy_arbitration_error;
+		std::string policy_arbitration_heavy;
+		std::string policy_arbitration_light;
+		std::string policy_reason;
+
+		// ---- upgrade_state: the package-transaction bracket. Published by the daemon
+		// and previously drawn as only `phase`/`skew`/`paused`, so a held pacman lock and
+		// a finished transaction looked the same.
+		std::string upgrade_kernel;
+		// `pacman_lock` is a sentence ("/var/lib/pacman/db.lck is not held"), not a bool,
+		// and `txid` is a string that is empty between transactions. Reading them as
+		// bool/int silently produced nothing, which is why they were the last two fields
+		// still reported missing after everything else was drawn.
+		std::string upgrade_pacman_lock;
+		std::optional<bool> upgrade_pacman_active;
+		std::optional<bool> upgrade_reloaded;
+		std::string upgrade_txid;
+		std::string upgrade_reason;
+
+		// ---- self_overhead, in full. `ratio`/`bound`/`daemon_s` were drawn; the
+		// interval and the total are what let a reader check the ratio arithmetic rather
+		// than take it on trust.
+		std::optional<double> overhead_total_s;
+		std::optional<double> overhead_interval_s;
+
+		// ---- boost.window: the window the boost opened, and why. A fired boost with a
+		// closed window and a fired boost with an open one are different machines.
+		std::optional<bool> boost_window_open;
+		std::optional<bool> boost_window_fabric_reachable;
+		std::optional<double> boost_window_fabric_density;
+		std::optional<long long> boost_window_slack_ns;
+		std::string boost_window_alignment_cell;
+		std::string boost_window_reason;
+		std::optional<bool> boost_trajectory_monotone;
+
+		// ---- energy_per_class totals, and the per-class shares as text.
+		std::optional<double> energy_total_usage_us;
+		std::string energy_classes;
+		std::string induction_profile;
+
+		// ---- counters.memory, which is what `hot_mb` is derived from.
+		std::optional<bool> memory_available;
+		std::optional<long long> memory_probes;
+		// `counters.prestage` is a nested object, not the flat `prestage_issued`.
+		std::optional<long long> prestage_issued_nested;
+
 		// ---- boost: whether the model claims growth, and whether it was observed.
 		std::string boost_status;
 		std::optional<bool> boost_autocatalytic;
@@ -111,6 +172,7 @@ namespace Fabric {
 		// ---- resource: the provider behind the capacity.
 		std::string resource_kind;
 		std::string resource_provider;
+		std::string resource_scope;
 		std::optional<double> resource_units;
 		std::optional<bool> resource_reachable;
 
@@ -140,6 +202,9 @@ namespace Fabric {
 		std::optional<double> hot_mb;
 		std::optional<double> cold_mb;
 		std::optional<long long> prestage_issued;
+		// The nine alignment cells as a list. `last_cell` was drawn; the whole set was
+		// not, so a reader could not see which cells the machine has actually occupied.
+		std::vector<std::string> align_cells;
 
 		// ---- scalar and list fields the bundle publishes at the top level.
 		std::optional<long long> k_pi;
@@ -196,6 +261,17 @@ namespace Fabric {
 	extern int width_p, height_p, min_width, min_height;
 	extern int x, y, width, height;
 	extern bool shown, redraw;
+	// Whether the plane owns the whole screen. Set by the `f` key and by the launch
+	// path, because 76 field rows plus btop++'s 24-row machine floor cannot both fit
+	// on a 44-row terminal. A focused plane draws full-screen and the machine boxes get
+	// zero rows until focus moves.
+	extern bool focused;
+	// 0 = half the spare rows, 1 = all of them, 2 = the minimum. Cycled by `f`.
+	extern int height_mode;
+	// Scrolling: `scroll` is the first logical content line shown, `logical_lines` is how
+	// many the last draw produced. `j`/`k` move it, clamped to the content.
+	extern int scroll;
+	extern int logical_lines;
 	extern std::string box;
 
 	// How many rows the box should occupy on a terminal `rows` tall.
@@ -214,6 +290,17 @@ namespace Fabric {
 	// The body of `draw`, separated so `draw` can guard it and report which lookup
 	// failed rather than aborting the runner thread. Not part of the public surface.
 	std::string draw_guarded(const Reading& reading);
+
+	// The v-power probe, called from the input handler when the user presses `v`.
+	//
+	// Declared here rather than kept in the anonymous namespace because the key
+	// binding lives in btop_input.cpp, which is upstream's file: adding one case there
+	// is the smallest possible edit to it, and the work stays here.
+	void probe_vpower();
+
+	// The last probe verdict, for the box to print. Empty until a probe has run.
+	std::string vpower_status_line();
+	std::string vpower_reason_line();
 
 	// History for the graphs. Kept here rather than in the drawing code so a redraw
 	// does not lose it and so a resize does not restart the series.

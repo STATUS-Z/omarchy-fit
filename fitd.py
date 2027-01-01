@@ -51,6 +51,18 @@ class Fit:
         # producers is recorded in the delta rather than crashing the daemon.
         self.plane = execution.ExecutionPlane()
         self.plane.start()
+        # Prove the weight arbitrates, once, at startup. Deliberately here and not in
+        # `tick()`: the experiment pins two busy loops to one core to create contention,
+        # and a monitor that manufactures contention while measuring the machine would
+        # be measuring itself. One bounded run at startup is enough to answer "does
+        # `cpu.weight` do anything on this kernel", and the answer -- including "no" --
+        # is carried in the bundle from then on.
+        try:
+            self.plane.run_arbitration(seconds=3.0)
+        except Exception as exc:  # noqa: BLE001
+            # A failed experiment must not stop the daemon. The bundle reports the
+            # absence through `policy.arbitration`, which is null.
+            self.arbitration_error = f"{type(exc).__name__}: {exc}"
         self.delta = None
         self.last_save_error = None
         self.mixes = {}            # pid -> sigs.Mix
@@ -849,6 +861,10 @@ class Fit:
                             reason="no tick has run; the siphon sends per tick",
                         )
                     ),
+                    # What the kernel holds for `cpu.weight`, and the arbitration
+                    # experiment if it has been run. Empty is honest: it means no tick
+                    # has applied policy yet, not that the weight does nothing.
+                    policy=dict(self.delta.policy) if self.delta else {},
                 ),
                 config.BUNDLE,
                 config.MODEL,

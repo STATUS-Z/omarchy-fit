@@ -116,8 +116,57 @@ namespace Bundle {
 		}
 	}
 
-	std::optional<double> number(std::string_view object, std::string_view key) {
-		const auto v = raw_value(object, key);
+	std::vector<std::pair<std::string, long long>> integer_map(std::string_view object) {
+		// Enumerate `"key": <int>` pairs in an object whose keys are not known ahead of
+		// time. The bundle's `policy.weights` is keyed by cgroup name, which is a sha1
+		// prefix that changes whenever a class does, so it cannot be read with a fixed
+		// key list. Nested objects and arrays are skipped rather than misread as a
+		// number.
+		std::vector<std::pair<std::string, long long>> out;
+		size_t i = 0;
+		while (i < object.size() and object[i] != '{') ++i;
+		if (i >= object.size()) return out;
+		++i;
+		while (i < object.size()) {
+			while (i < object.size() and (object[i] == ',' or object[i] == ' ' or
+			                              object[i] == '\n' or object[i] == '\t')) ++i;
+			if (i >= object.size() or object[i] == '}') break;
+			if (object[i] != '"') { ++i; continue; }
+			const size_t key_begin = ++i;
+			while (i < object.size() and object[i] != '"') ++i;
+			if (i >= object.size()) break;
+			const std::string key{object.substr(key_begin, i - key_begin)};
+			++i;
+			while (i < object.size() and object[i] != ':') ++i;
+			++i;
+			while (i < object.size() and (object[i] == ' ' or object[i] == '\t')) ++i;
+			if (i >= object.size()) break;
+			if (object[i] == '{' or object[i] == '[') {
+				// Skip the nested value wholesale, tracking depth so a nested brace
+				// inside a string cannot end it early.
+				int depth = 0;
+				while (i < object.size()) {
+					if (object[i] == '{' or object[i] == '[') ++depth;
+					else if (object[i] == '}' or object[i] == ']') {
+						--depth;
+						if (depth == 0) { ++i; break; }
+					}
+					++i;
+				}
+				continue;
+			}
+			const size_t val_begin = i;
+			while (i < object.size() and object[i] != ',' and object[i] != '}') ++i;
+			long long value = 0;
+			const auto* begin = object.data() + val_begin;
+			const auto* end = object.data() + i;
+			const auto res = std::from_chars(begin, end, value);
+			if (res.ec == std::errc{}) out.emplace_back(key, value);
+		}
+		return out;
+	}
+
+	std::optional<double> number(std::string_view object, std::string_view key) {		const auto v = raw_value(object, key);
 		if (not v or v->empty()) return std::nullopt;
 		double out = 0.0;
 		const auto* begin = v->data();

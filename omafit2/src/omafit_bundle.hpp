@@ -50,6 +50,12 @@ namespace Bundle {
 	// can distinguish "no list" from "an empty list" by checking presence first.
 	std::vector<std::string> string_list(std::string_view object, std::string_view key);
 
+	// Every `"key": <integer>` pair in an object whose keys are not known ahead of time,
+	// e.g. `policy.weights`, which is keyed by cgroup name. Nested objects and arrays
+	// are skipped rather than misread as numbers. Returns an empty vector when the
+	// object is absent, which the caller reports as "no weights readable" rather than
+	// as "all weights are zero".
+	std::vector<std::pair<std::string, long long>> integer_map(std::string_view object);
 	// Read a whole file. Returns nullopt when it cannot be opened, which the caller
 	// reports as "no bundle" rather than as an empty one.
 	std::optional<std::string> read_file(const std::string& path);

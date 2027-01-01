@@ -37,6 +37,26 @@ BarWidget {
   readonly property string bundlePath: stringSetting("bundlePath", "") === ""
     ? "/var/lib/omarchy-fit/bundle.json"
     : stringSetting("bundlePath", "")
+  // The reading contract, published by the daemon beside the bundle. The thresholds
+  // below are read from it rather than hardcoded, because the bar and omafit2 used to
+  // disagree at exactly 100% of budget and on whether cell LN is lawful. `contractPath`
+  // follows `bundlePath` so a test fixture gets its own contract instead of the live one.
+  readonly property string contractPath: {
+    var explicit = stringSetting("contractPath", "")
+    if (explicit !== "") return explicit
+    var at = bundlePath.lastIndexOf("/")
+    return at < 0 ? "contract.json" : bundlePath.substring(0, at + 1) + "contract.json"
+  }
+  // Compiled fallbacks, used only when the contract is absent. They match the contract's
+  // shipped values; `verify_contract.py` fails if any of the three disagree.
+  readonly property real overBudgetAt: Number(contract.over_budget_at !== undefined
+    ? contract.over_budget_at : 1.0)
+  readonly property real tightAt: Number(contract.tight_at !== undefined
+    ? contract.tight_at : 0.8)
+  readonly property real staleAfter: Number(contract.stale_after_s !== undefined
+    ? contract.stale_after_s : 6)
+  readonly property var lawfulCells: contract.lawful_cells !== undefined
+    ? contract.lawful_cells : ["LG", "LN"]
   // omafit2 is the successor UI: btop++ with the execution plane added. `omafit`
   // remains installed as the fallback, and a user who prefers it can set
   // clickCommand in shell.json.
@@ -57,6 +77,26 @@ BarWidget {
   property bool boostFired: false
   property int ticks: 0
   property real ageSeconds: -1
+  // The reading contract, loaded before the bundle is interpreted. Empty until the
+  // FileView below has read it; the compiled fallbacks above cover that window.
+  property var contract: ({})
+
+  FileView {
+    id: contractFile
+    path: root.contractPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      try {
+        var doc = JSON.parse(text())
+        root.contract = (doc && typeof doc === "object") ? doc : ({})
+      } catch (e) {
+        root.contract = ({})
+      }
+      // Re-read the bundle so the new thresholds apply to data already on screen.
+      bundleFile.reload()
+    }
+  }
 
   FileView {
     id: bundleFile
@@ -109,7 +149,7 @@ BarWidget {
       var budget = Number(reader.budget_ns || 0)
       var cpu = Number(reader.cpu_ns || 0)
       readerFraction = budget > 0 ? cpu / budget : -1
-      readerLawful = reader.cell === "LG" || reader.cell === "LN"
+      readerLawful = root.lawfulCells.indexOf(reader.cell) !== -1
     } else {
       readerFraction = -1
       readerLawful = false
@@ -117,7 +157,7 @@ BarWidget {
 
     var siphon = doc.siphon
     siphonLawful = !!(siphon && typeof siphon === "object"
-                      && (siphon.cell === "LG" || siphon.cell === "LN"))
+                      && root.lawfulCells.indexOf(siphon.cell) !== -1)
     var boost = doc.boost
     boostFired = !!(boost && typeof boost === "object" && boost.status === "fired")
 
@@ -131,15 +171,18 @@ BarWidget {
   }
 
   readonly property bool readerReported: readerFraction >= 0 || readerLawful
-  readonly property bool overBudget: readerFraction >= 0 && readerFraction > 1.0
+  // `>=`, matching the contract's stated semantics. This was `> 1.0`, so at exactly
+  // 100% of budget the cat painted green while the meter painted red -- the divergence
+  // `contract.json` exists to end.
+  readonly property bool overBudget: readerFraction >= 0 && readerFraction >= overBudgetAt
   readonly property bool unlawful: readerReported && !readerLawful
   // Three daemon ticks, not a minute. The daemon writes every 2 s, so anything past
   // ~6 s means it has stopped. At 60 s the widget showed a healthy colour with the
   // service down, which is the failure the traffic light exists to prevent.
-  readonly property bool stale: ageSeconds > 6
+  readonly property bool stale: ageSeconds > staleAfter
   readonly property bool shit: hasData && !stale && (overBudget || unlawful)
-  readonly property bool tight: hasData && !stale && !shit && readerFraction >= 0.8
-  readonly property bool perfect: hasData && !stale && readerLawful && readerFraction >= 0 && readerFraction < 0.8
+  readonly property bool tight: hasData && !stale && !shit && readerFraction >= tightAt
+  readonly property bool perfect: hasData && !stale && readerLawful && readerFraction >= 0 && readerFraction < tightAt
 
   // Full red is "when running like shit". Full green is running perfect.
   readonly property color lightColor: {

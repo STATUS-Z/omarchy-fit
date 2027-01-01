@@ -28,6 +28,9 @@ tab-size = 4
 #include <cmath>
 
 #include "btop_input.hpp"
+// omafit 2.0: `v` runs the v-power probe. Declared in this header so the key binding
+// below is one branch rather than a second implementation of the probe.
+#include "omafit_fabric.hpp"
 #include "btop_tools.hpp"
 #include "btop_config.hpp"
 #include "btop_shared.hpp"
@@ -234,6 +237,50 @@ namespace Input {
 				}
 				else if (is_in(key, "f2", "o")) {
 					Menu::show(Menu::Menus::Options);
+					return;
+				}
+				// omafit 2.0: `v` runs the v-power probe. This is the one behaviour the
+				// previous UI had that omafit2 lacked -- it carried a `vpower_status`
+				// field that nothing ever filled. The probe itself lives in
+				// omafit_fabric.cpp; this is only the key binding, so upstream's input
+				// file gains one branch and nothing else.
+				else if (key == "v") {
+					Fabric::probe_vpower();
+					return;
+				}
+				// `f` cycles the plane's share of the screen. The content is ~76 field
+				// rows and btop++'s machine boxes have a 24-row floor, so at 44 rows the
+				// plane gets 20 and 38 rows are clipped. Growing the band is the one
+				// lever available short of a full-screen mode, which was tried and
+				// reverted because btop++'s layout draws nothing when the machine boxes
+				// are given no room.
+				else if (key == "f") {
+					Fabric::height_mode = (Fabric::height_mode + 1) % 3;
+					Fabric::redraw = true;
+					// `Global::resized` is what makes the draw path recompute box
+					// geometry. `Term::refresh()` only re-reads the terminal size, so
+					// pressing `f` changed a number that nothing re-read and the box kept
+					// its old height.
+					Global::resized = true;
+					return;
+				}
+				// `j`/`k` scroll the plane's field list. The bundle publishes about 171
+				// leaves and the box fits about 20 rows, so without scrolling the tail of
+				// the bundle is unreachable no matter how tall the terminal is. `up`/`down`
+				// do the same, so a non-vim user is not locked out.
+				else if (is_in(key, "j", "down", "k", "up")) {
+					const bool down = is_in(key, "j", "down");
+					// The window is the box's inner height: `height` minus the border and
+					// the reason row. Using `height - 4` under-counted by one and made the
+					// clamp stop short of the end of the content, so the last fields could
+					// never be reached.
+					const int visible = std::max(1, Fabric::height - 3);
+					const int maximum = std::max(0, Fabric::logical_lines - visible);
+					Fabric::scroll = std::clamp(
+						Fabric::scroll + (down ? visible : -visible), 0, maximum);
+					Fabric::redraw = true;
+					// The box content changes, not its geometry, so a redraw is enough.
+					Runner::run("fabric", false, true);
 					return;
 				}
 				else if (key.size() == 1 and isint(key)) {

@@ -74,6 +74,10 @@ class BundleDelta:
     reader: bundle.ReaderState = field(default_factory=bundle.ReaderState)
     siphon: bundle.SiphonState = field(default_factory=bundle.SiphonState)
 
+    # What the kernel actually holds for `cpu.weight` after policy wrote it, plus the
+    # bounded arbitration experiment. See `bundle.Bundle.policy`.
+    policy: dict = field(default_factory=dict)
+
     # Why a producer was skipped, keyed by field name. An empty dict means every
     # producer ran. This is what makes "no silent defaults" checkable.
     reasons: dict[str, str] = field(default_factory=dict)
@@ -135,6 +139,10 @@ class ExecutionPlane:
         self._transport = None
         self._provider = None
         self._started = False
+        # The last arbitration experiment, or None until it has been run. Populated by
+        # `run_arbitration()`; a tick must never launch it, because it deliberately
+        # creates contention and a monitor that fights its own subject is not a monitor.
+        self._arbitration: dict | None = None
 
     # ---- startup ---------------------------------------------------------
 
@@ -977,6 +985,12 @@ class ExecutionPlane:
                 "the NPC map is open but holds no records; no identity has been "
                 "spawned since the map was created",
             )
+            # Policy is not applied, but the weights the plane already wrote are still
+            # a fact about the machine, and the arbitration experiment still says
+            # whether they arbitrate. Reporting them here keeps the calm claim visible
+            # in exactly the state -- no resident workload -- where it is easiest to
+            # lose track of it.
+            delta.policy = self._policy_snapshot({})
             return
 
         if not weights:
@@ -1015,8 +1029,87 @@ class ExecutionPlane:
                     "policy_deferred",
                     f"{len(result['deferred'])} NPCs had no class cgroup",
                 )
+            # The weights as the kernel reports them, not as they were requested. This
+            # is the difference between "policy applied" and "policy took effect".
+            delta.policy = self._policy_snapshot(result.get("readback", {}))
         except Exception as exc:  # noqa: BLE001
             delta.reasons["policy"] = f"{type(exc).__name__}: {exc}"
+
+    def _policy_snapshot(self, readback: dict[str, int]) -> dict:
+        """The policy block as the bundle carries it.
+
+        `weights` is what the kernel holds. When no NPC is resident nothing new was
+        written, so the kernel's current value is read directly rather than reported as
+        an empty mapping -- "we did not write it" and "the weight is 100" are different
+        statements and the bundle should make the second one.
+        """
+        weights = dict(readback)
+        if not weights:
+            weights = _current_weights()
+        return {
+            "weights": weights,
+            "arbitration": self._arbitration,
+            "reason": "" if weights else "no cgroup under the plane root had a weight",
+        }
+
+    def run_arbitration(self, seconds: float = 3.0) -> dict:
+        """Prove the weight arbitrates, by contending for one core and measuring it.
+
+        Deliberately *not* part of `tick()`. This creates two busy loops and pins them
+        to one CPU; a monitor that manufactures contention while measuring the machine
+        would be measuring itself. It runs when asked -- at install, or on an explicit
+        call -- and the result is carried in the bundle from then on.
+
+        The result is stored as-is, including a `weight does NOT bind` verdict, so a
+        machine whose scheduler ignores the weight reports that instead of quietly
+        showing a calm it does not have.
+        """
+        import os
+        import sys
+
+        tool = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "tools", "weight_experiment.py")
+        if not os.path.exists(tool):
+            self._arbitration = {
+                "verdict": "not run: tools/weight_experiment.py is not installed",
+                "ok": False,
+            }
+            return self._arbitration
+
+        import json
+        import subprocess
+
+        try:
+            completed = subprocess.run(
+                [sys.executable, tool, "--json", "--seconds", str(seconds)],
+                capture_output=True, text=True, timeout=seconds + 30,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._arbitration = {
+                "verdict": f"not run: {type(exc).__name__}: {exc}",
+                "ok": False,
+            }
+            return self._arbitration
+
+        if completed.returncode != 0:
+            self._arbitration = {
+                "verdict": f"not run: exit {completed.returncode}: "
+                           f"{completed.stderr.strip()[:200]}",
+                "ok": False,
+            }
+            return self._arbitration
+
+        try:
+            result = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            self._arbitration = {
+                "verdict": f"not run: unparseable output: {exc}", "ok": False,
+            }
+            return self._arbitration
+
+        result["ok"] = result.get("verdict", "").startswith("weight binds")
+        self._arbitration = result
+        return result
 
     def _tick_fabric(self, delta: BundleDelta) -> None:
         """Measure a bounded number of peers and record the curve."""
@@ -1100,6 +1193,33 @@ class ExecutionPlane:
                 self._transport.close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _current_weights() -> dict[str, int]:
+    """Read every direct child cgroup's `cpu.weight` under the plane's root.
+
+    Used when no NPC is resident: nothing was written this tick, but the weights the
+    plane wrote earlier are still in force, and a monitor that reports an empty mapping
+    there is hiding a fact rather than reporting an absence.
+    """
+    import os
+
+    root = config.CG_ROOT
+    out: dict[str, int] = {}
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return out
+    for name in names:
+        path = os.path.join(root, name, "cpu.weight")
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as handle:
+                out[name] = int(handle.read().strip())
+        except (OSError, ValueError):
+            continue
+    return out
 
 
 def probe() -> dict:

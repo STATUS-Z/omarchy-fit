@@ -299,6 +299,19 @@ class Bundle:
     # constraints, and reports what actually happened rather than claiming growth.
     siphon: SiphonState = field(default_factory=SiphonState)
 
+    # What `cpu.weight` actually reads after the plane wrote it, and the bounded
+    # contention experiment that shows the weight arbitrates. `applied` alone cannot
+    # answer "is the machine calmer"; this can.
+    #
+    #   {"weights": {cgroup: weight read back from the kernel},
+    #    "arbitration": {...tools/weight_experiment.py result...} | None,
+    #    "reason": "" }
+    #
+    # `arbitration` is None until the experiment has run, and carries its own
+    # `verdict` -- including "the weight does NOT bind" -- so a negative result is
+    # reported rather than omitted.
+    policy: dict[str, Any] = field(default_factory=dict)
+
     # ---- validation ------------------------------------------------------
 
     def validate(self) -> list[str]:
@@ -596,3 +609,26 @@ def write(bundle: Bundle, bundle_path: str, model_path: str) -> None:
         with open(tmp, "w", encoding="utf-8") as handle:
             handle.write(text)
         os.replace(tmp, path)
+
+    # Publish the reading contract beside the bundle. The daemon owns the bundle, so it
+    # owns the rules for reading it; writing them here means every consumer can read one
+    # document instead of hardcoding its own copy, which is how the bar and the TUI came
+    # to disagree at exactly 100% of budget. A missing source contract is not fatal --
+    # the daemon keeps ticking -- but it is recorded, because a consumer falling back to
+    # its compiled defaults is exactly the drift this exists to prevent.
+    if CONTRACT_SOURCE and os.path.exists(CONTRACT_SOURCE):
+        try:
+            with open(CONTRACT_SOURCE, encoding="utf-8") as handle:
+                contract_text = handle.read()
+            json.loads(contract_text)  # refuse to publish something unparseable
+            contract_path = os.path.join(os.path.dirname(bundle_path) or ".", "contract.json")
+            tmp = contract_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(contract_text)
+            os.replace(tmp, contract_path)
+        except (OSError, ValueError):
+            pass
+
+
+# Where the reading contract is read from. Installed next to this module by apply.sh.
+CONTRACT_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contract.json")

@@ -188,12 +188,28 @@ def apply_all_weighted(npcs: list[dict], class_to_cgroup: dict[str, str],
         except PolicyError as exc:
             errors.append(str(exc))
 
+    # Read the weights back from the kernel. `apply_policy` returning a number only
+    # proves the write was attempted; a cgroup whose weight was rewritten by someone
+    # else, or whose write was silently clamped, would still look applied. The
+    # read-back is what turns "policy applied" into a fact about the machine.
+    readback: dict[str, int] = {}
+    divergence: list[str] = []
+    for cgroup in set(digest_to_cgroup.values()):
+        path = os.path.join(cg_root, cgroup, "cpu.weight")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                readback[cgroup] = int(handle.read().strip())
+        except (OSError, ValueError) as exc:
+            divergence.append(f"could not read {path}: {exc}")
+    errors.extend(divergence)
+
     return {
         "applied": applied,
         "deferred": deferred,
         "errors": errors,
         "backend": "portable",
         "policies": {pid: label for pid, (label, _) in POLICIES.items()},
+        "readback": readback,
     }
 
 def class_digest(signature: str) -> int:

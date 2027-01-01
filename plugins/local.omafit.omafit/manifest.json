@@ -22,7 +22,7 @@
       "interval": 2,
       "display": "cat",
       "size": 22,
-      "clickCommand": "omarchy-launch-or-focus-tui omafit",
+      "clickCommand": "omarchy-launch-or-focus-tui omafit2",
       "bundlePath": "",
       "showWhenStale": true
     },
@@ -62,7 +62,7 @@
         "key": "clickCommand",
         "type": "string",
         "label": "Left click runs",
-        "defaultValue": "omarchy-launch-or-focus-tui omafit"
+        "defaultValue": "omarchy-launch-or-focus-tui omafit2"
       },
       {
         "key": "bundlePath",

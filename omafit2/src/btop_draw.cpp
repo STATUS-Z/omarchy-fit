@@ -2328,6 +2328,19 @@ namespace Draw {
 		// fabric box drew first and was painted over. Shrinking afterwards changed the
 		// numbers without moving anything.
 		if (Fabric::shown) {
+			// The plane takes a band, not the whole screen.
+			//
+			// A focused/full-screen mode was attempted and reverted: taking every row
+			// produced a blank frame, because btop++'s own layout arithmetic does not
+			// tolerate the machine boxes being given no room (a zero `layout_height`
+			// drew nothing at all, and one row drew nothing either). The band is the
+			// configuration that reliably paints.
+			//
+			// The cost is real and is reported rather than hidden: at 44 rows the plane
+			// gets 20 and the draw logs `clipped_rows: 38`, and the box prints "N more
+			// field rows do not fit" on its reason row. A taller terminal fits more --
+			// at 60 rows the plane gets 30 -- and that is the honest way to see the
+			// whole bundle without claiming a field is absent when it is merely clipped.
 			Fabric::width = Term::width;
 			Fabric::height = Fabric::rows_for(Term::height);
 			Fabric::x = 1;
@@ -2351,6 +2364,7 @@ namespace Draw {
 			// The layout therefore works against a local `layout_height` instead. Every
 			// box below computes its height and `y` from that, and `Term::height` is
 			// never touched.
+			//
 			layout_height = Term::height - Fabric::height;
 		}
 
