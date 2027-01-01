@@ -33,17 +33,21 @@
     "fabric.usable",
     "fabric.reachable",
     "fabric.peers",
+    "fabric.total",
+    "fabric.clipped",
+    "fabric.derived_tau_ns",
     "siphon.status",
     "siphon.cell",
     "siphon.units",
     "boost.status",
-    "boost.rate.fabric",
     "deadline.tasks",
     "deadline.misses",
     "resource.units",
     "npc.resident",
     "self_overhead.ratio",
-    "policy.weights"
+    "policy.weights",
+    "policy.arbitration.share",
+    "policy.arbitration.ok"
   ],
   "boundary_semantics": {
     "over_budget_at": "reader.fraction >= over_budget_at is over budget",

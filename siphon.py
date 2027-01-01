@@ -55,6 +55,10 @@ class Receipt:
     ok: bool
     reason: str = ""
     cell: str = "LG"
+    # How much work was waiting when this receipt was written. For a successful send it
+    # equals `units`; for a refusal `units` is 0 and this carries the batch size, so the
+    # queue depth stays visible without being counted as completed work.
+    requested_units: int = 0
 
     @property
     def grew(self) -> bool:
@@ -64,6 +68,7 @@ class Receipt:
     def as_dict(self) -> dict:
         return {
             "units": self.units,
+            "requested_units": self.requested_units,
             "peers_before": self.peers_before,
             "peers_after": self.peers_after,
             "capacity_before": round(self.capacity_before, 4),
@@ -171,6 +176,11 @@ class Siphon:
         if budget_ns is None:
             budget_ns = config.SIPHON_CAPACITY_BUDGET_NS
 
+        # What was waiting when the send began. Kept separately from `critical.units`
+        # because the batch may be truncated to what the fabric can hold, and the receipt
+        # must distinguish "asked for 4" from "moved 1".
+        requested_units = int(critical.units)
+
         peers_before = self._peers()
         capacity_before = self._capacity()
 
@@ -241,6 +251,7 @@ class Siphon:
         # this component's doing: the cell stays lawful either way.
         receipt = Receipt(
             units=critical.units,
+            requested_units=requested_units,
             peers_before=peers_before,
             peers_after=peers_after,
             capacity_before=capacity_before,
@@ -285,8 +296,21 @@ class Siphon:
 
     def _refuse(self, units: int, peers_before: int, capacity_before: float,
                 reason: str, capacity_after: float | None = None) -> Receipt:
+        """Record a refusal. `units` is what was *requested*, never what moved.
+
+        This distinction is the whole of conservation. A refusal carries the batch size
+        so a reader can see how much was waiting, but nothing was transported, so
+        `units` in the bundle must be 0 -- the siphon moved zero units and the receipt
+        has to say so. Reporting the requested size here made the conservation gate
+        compare work that never left against capacity that never received it, and it
+        read as a 4.0-unit overrun on a fabric holding 1.27.
+
+        `requested_units` keeps the queue depth visible without conflating it with
+        completed work.
+        """
         receipt = Receipt(
-            units=units,
+            units=0,
+            requested_units=units,
             peers_before=peers_before,
             peers_after=peers_before,
             capacity_before=capacity_before,

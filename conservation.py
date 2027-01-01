@@ -121,12 +121,17 @@ def _completed_units(bundle: dict) -> float | None:
     except (TypeError, ValueError):
         pass
 
-    # A resource provider that reports completed units is work out too.
-    resource = bundle.get("resource") or {}
-    try:
-        counts.append(float(resource.get("units", 0) or 0))
-    except (TypeError, ValueError):
-        pass
+    # `resource.units` is deliberately NOT counted here.
+    #
+    # It is what the resource provider *offers* -- a standing capacity figure, 4.0 on
+    # this machine -- not work the transport completed. Counting it made `work_out` a
+    # constant 4.0 no matter what the siphon did, so this gate compared a provider's
+    # capacity against the fabric's capacity and reported an overrun every tick. The
+    # siphon could be moving 1 unit and the row would still say 4.0, which is how a
+    # broken comparison survived a working transport.
+    #
+    # The inequality is between work completed and capacity available. An offer is
+    # neither side of it.
 
     if not counts:
         return None

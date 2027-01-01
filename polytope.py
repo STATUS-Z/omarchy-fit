@@ -49,10 +49,26 @@ class Polytope:
 
         Weights are an integer range, so the mapping is affine onto
         [COLD_WEIGHT, HOT_WEIGHT]; monotone, so the ordering survives.
+
+        A single class used to always land on HOT_WEIGHT, because the mapping
+        normalises by the largest demand and with one class that class *is* the
+        largest. Every tick then wrote 10000, `fabric_growth` could not move, and the
+        fit was indistinguishable from having no fit at all -- a weight that is always
+        the maximum arbitrates nothing.
+
+        With one class the honest weight is the one that says "you are alone here": no
+        contention means no preference to express. It is placed at the midpoint of the
+        range, which is also what a second class would push it away from the moment one
+        appears. Two or more classes keep the original normalisation, because then the
+        ordering carries real information.
         """
         point = self.project(demand)
         if not point:
             return {}
+        if len(point) == 1:
+            (only,) = point
+            midpoint = (config.COLD_WEIGHT + config.HOT_WEIGHT) // 2
+            return {only: midpoint}
         top = max(point.values())
         span = config.HOT_WEIGHT - config.COLD_WEIGHT
         return {

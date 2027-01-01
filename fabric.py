@@ -88,6 +88,58 @@ class Fabric:
         transport = sum(m.curve.usable_capacity(tau_ns) for m in self.measurements)
         return transport + self.provider_capacity(tau_ns)
 
+    def total_capacity(self) -> float:
+        """Every unit the fabric measured, ignoring latency entirely.
+
+        This exists to make clipping observable. `usable_capacity(tau)` equals this
+        number exactly when no point exceeded tau -- which was true on every tick for
+        the life of the project, because the configured deadline was 1500 ms while
+        loopback delivered in single-digit milliseconds. The invariant was never
+        exercised, so the difference between "clipped correctly" and "never clipped"
+        could not be seen in the bundle.
+
+        Reported beside `usable`, the pair answers "did the bound bite this tick?" in
+        one subtraction.
+        """
+        transport = sum(
+            point.units for m in self.measurements for point in m.curve.points
+        )
+        return transport + sum(
+            provider.advertise().units for provider in getattr(self, "providers", [])
+        )
+
+    def clipped_units(self, tau_ns: int) -> float:
+        """How much measured capacity arrived too late to be used.
+
+        Zero means the deadline was not a binding constraint this tick. That is a fact
+        worth publishing rather than hiding: a bound nothing ever approaches is not a
+        bound, and a reader who can see the clipped amount knows immediately whether the
+        fit is doing anything.
+        """
+        return max(0.0, self.total_capacity() - self.usable_capacity(tau_ns))
+
+    def derived_tau_ns(self, percentile: float = 0.95) -> int:
+        """A deadline the measured curve actually crosses.
+
+        The configured `tau_2` is a property of the model, not of this machine: 1500 ms
+        is a plausible deadline for work moved over a network, and loopback delivers in
+        under a millisecond. Clipping against 1500 ms therefore never removes anything,
+        so `V_t(tau_2)` is just the total.
+
+        This is the other half of the picture -- a bound derived from the curve itself,
+        at a stated percentile of the measured latencies. Reported beside the configured
+        deadline so the difference is visible: the configured one says what the model
+        asks for, the derived one says what this fabric can promise. Neither is a
+        substitute for the other, and collapsing them would hide which is which.
+        """
+        latencies = sorted(
+            point.latency_ns for m in self.measurements for point in m.curve.points
+        )
+        if not latencies:
+            return 0
+        index = min(len(latencies) - 1, max(0, int(round(percentile * (len(latencies) - 1)))))
+        return latencies[index]
+
     def rho(self, tau_ns: int) -> float:
         """`rho_t`: capacity density per latency bucket, up to `tau`."""
         buckets: dict[int, float] = {}
@@ -135,6 +187,14 @@ class Fabric:
                 key=lambda pair: pair[0],
             )[: config.FABRIC_LATENCY_BUCKETS],
             "usable": self.usable_capacity(tau_ns),
+            # The pair that makes clipping observable. `total` is every unit measured,
+            # `clipped` is what arrived after tau and contributed nothing. When clipped
+            # is 0 the deadline did not bite, and that is a fact about the machine
+            # rather than a success.
+            "total": self.total_capacity(),
+            "clipped": self.clipped_units(tau_ns),
+            "tau_ns": int(tau_ns),
+            "derived_tau_ns": self.derived_tau_ns(),
         }
 
 

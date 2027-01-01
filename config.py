@@ -7,7 +7,7 @@ never invent a class it has not observed.
 
 from dataclasses import dataclass
 
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 
 CG_ROOT = "/sys/fs/cgroup/omarchy-fit"
 STATE = "/var/lib/omarchy-fit"
@@ -94,6 +94,15 @@ FABRIC_EPSILON = 0.05            # the epsilon in reach_t
 NAS_POPULATION = 16
 NAS_GENERATIONS = 8
 NAS_SEED = 0
+# The longest period a measured NAS evaluation may run at.
+#
+# A deadline run's wall-clock cost is `periods * period_ns`, and the configured tau is
+# 1.5 s -- so one genome took 30 s of almost pure sleep, and the six genomes
+# `search_measured` evaluates took three minutes. That is why `verify_all.py nas`
+# looked like a hang: it was waiting out a period grid it had asked for. 50 ms is short
+# enough for a gate to finish and still long enough to exercise SCHED_DEADLINE
+# admission and miss accounting, which is what the measurement is for.
+NAS_PERIOD_CAP_NS = 50_000_000
 NAS_ADMISSION_WIDTH = (1, 2, 4, 8)
 NAS_DEADLINE_MARGIN = (0.1, 0.25, 0.5)
 NAS_PREFETCH_DEPTH = (1, 2, 4, 8)

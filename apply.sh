@@ -33,6 +33,13 @@ install -d /run/omarchy-fit
 for m in $MODULES; do
   install -m 0644 "$ROOT/$m" "$LIB/$m"
 done
+# The reading contract. The daemon publishes it beside the bundle from this source, so
+# without it every consumer silently falls back to its compiled defaults -- which is the
+# exact drift the contract exists to end. Not installing it made that fallback the
+# normal case rather than the exceptional one.
+if [ -f "$ROOT/contract.json" ]; then
+  install -m 0644 "$ROOT/contract.json" "$LIB/contract.json"
+fi
 install -m 0644 "$ROOT/systemd/omarchy-fit.service" /etc/systemd/system/omarchy-fit.service
 install -m 0644 "$ROOT/systemd/omarchy-fit-induction.service" /etc/systemd/system/omarchy-fit-induction.service
 

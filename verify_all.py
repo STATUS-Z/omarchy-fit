@@ -195,6 +195,10 @@ def mode_nas(report: dict, seconds: float = 2.0) -> bool:
     # Search by measuring a bounded sample with a real deadline task, so L(a) is
     # observed rather than modelled. The modelled search is kept for the full
     # space; this one is what the gate reports.
+    # Six genomes at the configured period cost three minutes of wall clock, almost all
+    # of it spent sleeping between period boundaries. `NAS_PERIOD_CAP_NS` shortens the
+    # grid so a gate run finishes; the SCHED_DEADLINE admission and miss accounting that
+    # make this a measurement are unchanged.
     lineage = nas.search_measured(tau_ns=config.T2_NS, samples=6, periods=300)
     history = lineage.history[0] if lineage.history else {}
     admissible = history.get("admissible", 0)

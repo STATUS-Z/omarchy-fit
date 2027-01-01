@@ -94,6 +94,18 @@ class FabricState:
     reachable: bool = False
     curve: list[tuple[int, float]] = field(default_factory=list)
     usable: float = 0.0
+    # Every unit measured, ignoring latency. `usable` equals this when no point
+    # exceeded tau, which is how a reader tells "clipped correctly" from "the bound
+    # never bit". Without the pair, a deadline nothing ever approaches looks identical
+    # to a deadline that is doing its job.
+    total: float = 0.0
+    clipped: float = 0.0
+    # The deadline `usable` was clipped against, and a second bound derived from the
+    # measured curve itself at a stated percentile. The first is what the model asks
+    # for; the second is what this fabric can promise. They are different numbers on
+    # purpose, and collapsing them would hide which is which.
+    tau_ns: int = 0
+    derived_tau_ns: int = 0
 
 
 @dataclass

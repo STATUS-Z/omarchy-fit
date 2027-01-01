@@ -77,6 +77,12 @@ BarWidget {
   property bool boostFired: false
   property int ticks: 0
   property real ageSeconds: -1
+  // The calm claim: the heaviest cgroup weight the kernel holds, how many cgroups carry
+  // one, and whether the arbitration experiment says the weight actually arbitrates.
+  property int policyWeight: 0
+  property int policyCgroups: 0
+  property real policyArbitration: -1
+  property bool policyArbitrationBinds: false
   // The reading contract, loaded before the bundle is interpreted. Empty until the
   // FileView below has read it; the compiled fallbacks above cover that window.
   property var contract: ({})
@@ -160,6 +166,45 @@ BarWidget {
                       && root.lawfulCells.indexOf(siphon.cell) !== -1)
     var boost = doc.boost
     boostFired = !!(boost && typeof boost === "object" && boost.status === "fired")
+
+    // ---- policy: the calm claim, as the kernel reports it.
+    //
+    // The bar is the view a user actually looks at, and until now it carried nothing
+    // about the thing the project exists to do. `policy.weights` is what the kernel
+    // holds for each cgroup and `policy.arbitration` is the bounded experiment that
+    // shows the weight arbitrates; both were in the bundle and neither reached here.
+    var policy = doc.policy
+    if (policy && typeof policy === "object") {
+      var weights = policy.weights
+      var heaviest = 0
+      var cgroups = 0
+      if (weights && typeof weights === "object") {
+        for (var name in weights) {
+          if (!Object.prototype.hasOwnProperty.call(weights, name)) continue
+          var w = Number(weights[name] || 0)
+          cgroups += 1
+          if (w > heaviest) heaviest = w
+        }
+      }
+      policyWeight = heaviest
+      policyCgroups = cgroups
+      var arbitration = policy.arbitration
+      if (arbitration && typeof arbitration === "object") {
+        var share = Number(arbitration.share)
+        policyArbitration = isNaN(share) ? -1 : share
+        // `ok` is the experiment's own verdict, including a false one. A weight the
+        // scheduler ignores must not be shown as a calm.
+        policyArbitrationBinds = arbitration.ok === true
+      } else {
+        policyArbitration = -1
+        policyArbitrationBinds = false
+      }
+    } else {
+      policyWeight = 0
+      policyCgroups = 0
+      policyArbitration = -1
+      policyArbitrationBinds = false
+    }
 
     if (typeof doc.updated === "string" && doc.updated.length > 0) {
       var then = Date.parse(doc.updated)
@@ -277,6 +322,24 @@ BarWidget {
         .arg(String(bundle.siphon.cell || "—"))
         .arg(Number(bundle.siphon.peers_before || 0))
         .arg(Number(bundle.siphon.peers_after || 0)))
+
+    // The calm claim. This is what the fit is for, so it belongs in the tooltip rather
+    // than only in the TUI: a user who never opens omafit2 still deserves to see
+    // whether the machine is being kept calm and whether that claim was tested.
+    if (policyWeight > 0) {
+      lines.push(qsTr("policy weight %1 across %2 cgroups")
+        .arg(policyWeight).arg(policyCgroups))
+    } else {
+      lines.push(qsTr("policy: no cgroup weights readable"))
+    }
+    if (policyArbitration >= 0) {
+      lines.push(qsTr("arbitration %1% of one contended core (%2)")
+        .arg(Math.round(policyArbitration * 100))
+        .arg(policyArbitrationBinds ? qsTr("weight binds")
+                                    : qsTr("weight does NOT bind")))
+    } else {
+      lines.push(qsTr("arbitration: not run"))
+    }
 
     if (boostFired) lines.push(qsTr("boost fired (CG)"))
     if (clickCommand !== "") lines.push(qsTr("Left: open omafit2"))

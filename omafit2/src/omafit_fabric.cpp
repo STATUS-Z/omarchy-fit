@@ -895,7 +895,14 @@ namespace Fabric {
 			if (r.policy_arbitration_share) {
 				const double share = *r.policy_arbitration_share;
 				const bool binds = r.policy_arbitration_binds.value_or(false);
-				line += colour("inactive_fg") + "  arbitration: " + Fx::reset
+				// Labelled "startup", because that is what it is: a bounded experiment run
+				// once when the daemon started, not a live reading. Calling it just
+				// "arbitration" invited the reading that the fit is continuously proving
+				// itself, which it is not -- the experiment deliberately creates
+				// contention, and a monitor that does that every tick would be measuring
+				// itself. The live number beside it is the weight, which is read from the
+				// kernel every tick.
+				line += colour("inactive_fg") + "  arbitration (startup): " + Fx::reset
 					+ colour(binds ? "cpu_start" : "temp_end")
 					+ fmt::format("{:.1f}% of one contended core", share * 100.0) + Fx::reset;
 				if (r.policy_arbitration_predicted)
@@ -904,9 +911,32 @@ namespace Fabric {
 						+ Fx::reset;
 			}
 			else {
-				line += colour("inactive_fg") + "  arbitration: not run" + Fx::reset;
+				line += colour("inactive_fg") + "  arbitration (startup): not run" + Fx::reset;
 			}
 			emit_wide(line);
+		}
+
+		// ---- the live half of the calm claim.
+		//
+		// The row above is a one-shot experiment. This is what the kernel holds right
+		// now, read from the bundle every tick: the weight on each cgroup and whether the
+		// plane is actually applying policy. Without this pair the screen showed a
+		// startup calibration beside a claim about the present, and nothing distinguished
+		// them.
+		if (not r.policy_weights.empty()) {
+			long long heaviest = 0;
+			for (const auto& [name, weight] : r.policy_weights)
+				heaviest = std::max(heaviest, weight);
+			string line = colour("main_fg") + "policy (live)" + Fx::reset
+				+ colour("inactive_fg") + "  heaviest weight: " + Fx::reset
+				+ colour(heaviest > 100 ? "cpu_start" : "temp_end")
+				+ fmt::format("{}", heaviest) + Fx::reset
+				+ colour("inactive_fg") + fmt::format(" across {} cgroups", r.policy_weights.size())
+				+ Fx::reset;
+			line += colour("inactive_fg") + "  npc resident: " + Fx::reset
+				+ colour(r.npc_resident.value_or(0) > 0 ? "cpu_start" : "temp_mid")
+				+ fmt::format("{}", r.npc_resident.value_or(0)) + Fx::reset;
+			emit(line);
 		}
 
 		// ---- reader, under F-046/F-049/F-050/F-052/F-053. The fraction is the headline

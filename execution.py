@@ -143,6 +143,9 @@ class ExecutionPlane:
         # `run_arbitration()`; a tick must never launch it, because it deliberately
         # creates contention and a monitor that fights its own subject is not a monitor.
         self._arbitration: dict | None = None
+        # What `_tick_fabric` last measured as usable, so the siphon reads the same
+        # figure the bundle publishes rather than recomputing a second, different one.
+        self._fabric_usable: float = 0.0
 
     # ---- startup ---------------------------------------------------------
 
@@ -295,7 +298,7 @@ class ExecutionPlane:
                     return len(getattr(self._plane, "_transport_peers", ()) or ())
 
                 def capacity(self):
-                    """Usable capacity in units, summed from what the transport advertises.
+                    """Usable capacity in units, as the bundle publishes it.
 
                     Three wrong versions came before this one, each returning 0.0 and
                     each reading as a verdict rather than an absence:
@@ -305,34 +308,27 @@ class ExecutionPlane:
                       * `usable_capacity` looked up on `LocalBackend`, which has no such
                         method -- the one on `transport.py` belongs to a different class.
 
-                    The real API is `advertise()`, which returns the capacity vectors the
-                    backend is offering. Summing the ones that can arrive before `tau_2`
-                    is the same rule `Fabric.usable_capacity` applies, so the siphon and
-                    the bundle agree about what the fabric holds.
+                    A fourth was wrong in a subtler way and broke conservation: this
+                    summed `advertise()`, while `fabric.usable` in the bundle came from
+                    the *curve*. Two different arithmetic paths produced two different
+                    numbers, so the siphon could send 4.0 units into a fabric the bundle
+                    reported as holding 1.27, and the conservation gate caught the
+                    disagreement as an overrun.
+
+                    The fix is not to reconcile them but to have one source. The plane
+                    measures the fabric once per tick in `_tick_fabric`; that measurement
+                    is what the bundle publishes, so it is what the siphon must respect.
+                    Reading it here makes "what the siphon may move" and "what the bundle
+                    says is usable" the same number by construction, and conservation
+                    becomes an identity rather than a coincidence.
                     """
-                    transport = getattr(self._plane, "_transport", None)
-                    if transport is None:
-                        return 0.0
+                    measured = getattr(self._plane, "_fabric_usable", None)
+                    if measured is not None:
+                        return float(measured)
 
-                    advertise = getattr(transport, "advertise", None)
-                    if callable(advertise):
-                        try:
-                            total = 0.0
-                            for vector in advertise() or ():
-                                latency = getattr(vector, "latency_ns", 0) or 0
-                                if latency and latency <= config.T2_NS:
-                                    total += float(getattr(vector, "units", 0.0) or 0.0)
-                            if total > 0.0:
-                                return total
-                        except (TypeError, ValueError, AttributeError):
-                            pass
-
-                    usable = getattr(transport, "usable_capacity", None)
-                    if callable(usable):
-                        try:
-                            return float(usable(config.T2_NS))
-                        except (TypeError, ValueError, AttributeError):
-                            pass
+                    # No tick has measured yet. Report absence rather than a fallback
+                    # figure: a siphon that invents a capacity is exactly the failure
+                    # this method's history is made of.
                     return 0.0
 
             adapter = (_TransportPeers(self)
@@ -949,6 +945,72 @@ class ExecutionPlane:
         except Exception as exc:  # noqa: BLE001
             delta.reasons["replay"] = f"{type(exc).__name__}: {exc}"
 
+    def _reconcile_npcs(self, class_to_cgroup: dict[str, str]) -> tuple[int, int, str]:
+        """Spawn an NPC per tracked class, retire NPCs whose class is gone.
+
+        The population used to be empty forever: nothing in the repository ever called
+        `NPCMap.spawn`, so `_tick_npc` read zero records on every tick, returned early,
+        and `apply_all_weighted` -- the whole policy path -- was dead code in the live
+        daemon. The bundle reported it honestly ("the NPC map is open but holds no
+        records"), which is why it looked like a legitimate idle state rather than a
+        missing call.
+
+        An NPC here is an identity for a *class*, not for a process: one record per
+        distinct class signature the daemon has admitted, keyed by that class's u32
+        digest. That matches what the policy layer consumes -- a policy per NPC, applied
+        to the NPC's class cgroup -- and it keeps the map bounded by the number of
+        classes rather than by the process table.
+
+        Returns `(spawned, retired, reason)`.
+        """
+        if self._npc_map is None:
+            return 0, 0, self._reasons.get("npc", "not opened")
+
+        import policy
+
+        wanted: dict[int, str] = {}
+        for signature in class_to_cgroup:
+            digest = policy.class_digest(signature)
+            if digest:
+                wanted[digest] = signature
+        if not wanted:
+            return 0, 0, "no tracked classes to represent"
+
+        try:
+            existing = {int(r["id"]) for r in self._npc_map.all()}
+        except Exception as exc:  # noqa: BLE001
+            return 0, 0, f"snapshot failed: {type(exc).__name__}: {exc}"
+
+        spawned = 0
+        retired = 0
+        errors: list[str] = []
+
+        for digest, signature in sorted(wanted.items()):
+            if digest in existing:
+                continue
+            try:
+                self._npc_map.spawn(digest, class_id=digest,
+                                    policy_id=policy.policy_for(signature))
+                spawned += 1
+            except (ValueError, OSError) as exc:
+                # A refused spawn is recorded rather than raised: one bad class must not
+                # stop the others from being represented.
+                errors.append(f"{signature}: {exc}")
+
+        # Retire NPCs whose class no longer exists. Without this the map only grows, and
+        # a retired workload would keep its weight forever.
+        for stale in existing - set(wanted):
+            try:
+                if self._npc_map.retire(stale):
+                    retired += 1
+            except OSError as exc:
+                errors.append(f"retire {stale}: {exc}")
+
+        reason = ""
+        if errors:
+            reason = "; ".join(errors[:3])
+        return spawned, retired, reason
+
     def _tick_npc(self, delta: BundleDelta, weights: dict[str, int],
                   class_to_cgroup: dict[str, str]) -> None:
         """Snapshot the population and apply each NPC's policy.
@@ -961,6 +1023,10 @@ class ExecutionPlane:
             delta.reasons.setdefault("npc", self._reasons.get("npc", "not opened"))
             return
 
+        spawned, retired, reconcile_reason = self._reconcile_npcs(class_to_cgroup)
+        if reconcile_reason:
+            delta.reasons.setdefault("npc", reconcile_reason)
+
         try:
             residents = self._npc_map.all()
         except Exception as exc:  # noqa: BLE001
@@ -969,7 +1035,7 @@ class ExecutionPlane:
 
         delta.npc = bundle.NPCState(
             resident=len(residents),
-            retired=0,
+            retired=retired,
             generation=max((r.get("generation", 0) for r in residents), default=0),
             pinned=True,
         )
@@ -1135,8 +1201,17 @@ class ExecutionPlane:
                 reachable=shape["reachable"],
                 curve=curve,
                 usable=shape["usable"],
+                total=shape["total"],
+                clipped=shape["clipped"],
+                tau_ns=shape["tau_ns"],
+                derived_tau_ns=shape["derived_tau_ns"],
             )
+            # Publish the same number to the siphon. This is the single source that makes
+            # conservation an identity: the siphon may move at most what the bundle says
+            # is usable, because it reads the figure the bundle is about to publish.
+            self._fabric_usable = float(shape["usable"])
         except Exception as exc:  # noqa: BLE001
+            self._fabric_usable = 0.0
             delta.reasons["fabric"] = f"{type(exc).__name__}: {exc}"
 
     def _tick_resource(self, delta: BundleDelta) -> None:

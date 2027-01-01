@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.21.0 — the fabric was measuring a read-only directory
+
+The headline fix is not a feature. `fabric.usable` had been `0.0` on every tick for
+several sessions, with `transport_unreachable` set, and the measurement code was
+correct the whole time.
+
+### Fixed
+
+- **The fabric was measuring a directory it could not write.** `LocalBackend` binds its
+  sockets under `/tmp/omarchy-fit-fabric-{uid}`, and the unit runs
+  `ProtectSystem=strict` with `PrivateTmp=no`, which remounts `/tmp` read-only inside
+  the service namespace. `bind()` raised `EROFS`, `_socket_for` caught it and returned
+  `None`, and `measure()` honestly reported zero capacity for every bucket — while
+  still publishing `peers: 3` and 24 curve points, so the bundle looked like a
+  measurement of a machine with no capacity rather than a socket that was never
+  created. Verified from the running process's own namespace: `/tmp` READ-ONLY,
+  `/home` READ-ONLY, `/run/omarchy-fit` WRITABLE. The socket directory is now resolved
+  by probing for a writable location, `/run/omarchy-fit` first.
+- **The instrumentation could not report.** It appended to a log under `/home`, also
+  read-only under `ProtectHome=read-only`, so the live daemon could never write there.
+  Four rounds of debugging concluded "the module is not executing" when it was
+  executing and unable to say so. It writes to stderr now, which the journal captures
+  and a read-only mount cannot drop.
+- **The curve's latencies were a formula.** `measure()` emitted
+  `100_000 + index * 900_000 + overhead`, so the step between buckets was 900,000 ns by
+  construction. Only the units were measured. Each bucket now runs its own timed echo,
+  and the diffs are the machine's rather than a constant's.
+- **Clipping never fired.** The configured deadline is 1500 ms and loopback delivers in
+  single-digit milliseconds, so `usable` equalled the sum of *every* unit and invariant
+  I6 had never run once. The bundle now publishes `fabric.total`, `fabric.clipped`, and
+  a `fabric.derived_tau_ns` taken at a stated percentile of the measured latencies, so
+  "the bound bit" and "the bound was irrelevant" are distinguishable.
+- **The policy path was dead code.** Nothing ever called `NPCMap.spawn`, so the map held
+  no records, `_tick_npc` returned early, and `apply_all_weighted` never executed in the
+  live daemon. An NPC is now spawned per tracked class and retired when its class goes
+  away. First live run: `npc.resident: 1`.
+- **A single class could not discriminate.** The polytope normalises to the largest
+  demand, so with one class the weight was always 10000 — a constant that arbitrates
+  nothing. A lone class now sits at the midpoint of the range (5050), and the policy is
+  derived from the class's own measured mix rather than left at the default.
+- **Conservation was comparing an offer against a capacity.** `resource.units` is what a
+  provider *offers* (a standing 4.0), not work the transport completed, so `work_out`
+  was a constant 4.0 no matter what the siphon did. Refusals also recorded the requested
+  batch size as if it had moved. Both are fixed: `work_out` counts only what the siphon
+  carried, a refusal records `units: 0` with `requested_units` beside it, and the
+  siphon reads the same capacity figure the bundle publishes, so `work_out <=
+  capacity_in` holds by construction rather than by coincidence.
+- **`apply.sh` did not install `contract.json`**, so every consumer silently fell back
+  to its compiled defaults — the drift the contract exists to prevent.
+
+### Added
+
+- **The bar plugin shows the calm claim.** `policy.weights` and `policy.arbitration`
+  were in the bundle and reached neither the bar nor the tooltip.
+- **omafit2 separates the startup experiment from the live reading.** The arbitration
+  figure is a one-shot bounded experiment, deliberately not run per tick — a monitor
+  that manufactures contention while measuring the machine would be measuring itself.
+  It is labelled `arbitration (startup)`, and a new `policy (live)` row shows the weight
+  the kernel actually holds plus the resident NPC count.
+
+### Removed
+
+- Four zero-byte files tracked at the repository root: `1667`, `3333`, `10000`, `cgroup`.
+  They were named after cgroup weight values and were artifacts of a shell redirect.
+
 ## 0.20.0 — omafit 2.0, and the chain that was starved
 
 omafit 2.0 is btop++ with the execution plane added. The from-scratch ratatui UI

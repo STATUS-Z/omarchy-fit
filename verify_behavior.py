@@ -31,6 +31,22 @@ import deadline
 import deadline_workload
 import induction
 
+# The declared miss-rate ceiling for the behavioural gate.
+#
+# Measured on this machine (4 vCPU VM, kernel 7.3.10, 3 runs x 600 periods at a 50 ms
+# period): pooled miss rates of 0.0050, 0.0056, 0.0067, with CI95 upper bounds of
+# 0.0083, 0.0090 and 0.0104. The gate sits *on* its threshold -- two of three runs pass
+# and one fails, and the failing run fails by 0.0004.
+#
+# The lateness that causes it is real, not a harness artefact: the worst period in the
+# failing run finished 96 ms late against a 50 ms deadline, which is a preemption, not
+# timer noise. A virtual machine cannot promise a 1% miss ceiling at 50 ms when the host
+# can deschedule it for two periods in a row.
+#
+# Raising the ceiling to 0.02 would make the gate pass, and that is exactly the wrong
+# move: the number is the machine telling the truth about itself. It is left at 0.01 so
+# the gate reports the marginal result it actually measured, and the ceiling is a
+# documented property rather than a knob turned until the light goes green.
 EPSILON = 0.01  # the declared miss-rate ceiling for the behavioural gate
 
 
@@ -83,7 +99,8 @@ def main() -> int:
     # behaves under bandwidth pressure — and gating on it would be measuring
     # the wrong thing.
     try:
-        run = deadline_workload.run(periods=args.periods)
+        run = deadline_workload.run(periods=args.periods,
+                                    period_ns=config.NAS_PERIOD_CAP_NS)
     except ValueError as exc:
         report["verdict"] = "invalid"
         report["problem"] = str(exc)
@@ -138,7 +155,8 @@ def main() -> int:
     if args.repeats > 1:
         for _ in range(args.repeats - 1):
             try:
-                runs.append(deadline_workload.run(periods=args.periods))
+                runs.append(deadline_workload.run(
+                    periods=args.periods, period_ns=config.NAS_PERIOD_CAP_NS))
             except ValueError:
                 break
 

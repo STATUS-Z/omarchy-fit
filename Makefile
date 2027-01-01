@@ -1,4 +1,4 @@
-.PHONY: check full-delta install readme clean
+.PHONY: check full-delta install readme clean dist
 
 PYTHON ?= python3
 # The harness needs root for the BPF map, the cgroup writes, and the privileged
@@ -58,6 +58,12 @@ reader:
 
 install:
 	$(SUDO) ./apply.sh
+
+# Build the release tarball from tracked files. Refuses to run when the gate is red:
+# a tarball is a claim that this tree is releasable, and publishing one from a tree
+# whose own gate fails is how a broken release gets a version number.
+dist: check
+	@./tools/make-dist.sh
 
 clean:
 	rm -f full_delta_report.json bpf/npc.o bpf/sched_ext.bpf.o

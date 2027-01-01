@@ -308,16 +308,24 @@ class LocalBackend:
     def measure(self, peer: str, tau_ns: int) -> Curve:
         """Measure a latency-capacity curve for `peer`, clipped at `tau_ns`.
 
-        The socket round trip is real; the per-sample spread comes from the
-        seeded generator so the curve is reproducible. Points beyond `tau_ns`
-        are still recorded, because the clipping belongs in `usable_capacity`,
-        not in the measurement: a curve that quietly dropped late points could
-        not show that it clipped them.
+        Every point on this curve is a real timed round trip. An earlier version built
+        the *latencies* from `100_000 + index * 900_000 + overhead`, so the curve had a
+        900,000 ns step between buckets by construction and only the units were measured
+        -- a formula wearing a measurement's clothes. The diffs gave it away:
+        `[924426, 877889, 875091, 914315, 916538, 898339, 894692]`, all clustered on the
+        constant. The shape of a distribution is the thing `V_t(tau)` integrates, so a
+        fabricated shape makes the integral meaningless no matter how honest the units.
+
+        Each bucket now runs its own echo, and the bucket's latency is the elapsed time
+        of that echo. Under load the late buckets genuinely arrive late, which is what
+        makes clipping observable instead of hypothetical.
+
+        Points beyond `tau_ns` are still recorded, because the clipping belongs in
+        `usable_capacity`, not in the measurement: a curve that quietly dropped late
+        points could not show that it clipped them.
         """
         curve = Curve()
         sock = self._socket_for(peer)
-        overhead_ns = 0
-        throughput = 0.0
         if sock is None:
             # Named once, at the point of failure, so a zero curve is never mistaken for
             # a measurement of a machine with no capacity. `_socket_for` has already
@@ -325,40 +333,42 @@ class LocalBackend:
             print(f"omarchy-fit fabric: no socket for {peer!r} in {self._sock_dir!r}; "
                   f"reporting no capacity rather than a measured zero",
                   file=sys.stderr, flush=True)
-        if sock is not None:
-            # A real syscall round trip and a real transfer, both measured.
-            #
-            # The round trip alone was measured before, and only its *latency* was used:
-            # `units` was `1.0 / (index + 1)`, a formula. That is why `fabric.usable`
-            # was 8.153571 on every tick and `fabric_growth` was always 0 -- the number
-            # could not change, so nothing downstream could observe a change. The
-            # daemon's own reason text said so: "the fabric did not grow after dispatch".
-            #
-            # Throughput is now measured from the same socket: bytes echoed divided by
-            # the time it took. It moves with the machine, which is what makes growth a
-            # measurement.
-            path = os.path.join(self._sock_dir, peer + ".sock")
-            overhead_ns = self._round_trip_ns(sock, path)
-            if overhead_ns > 0:
-                # bytes moved / nanoseconds, scaled so a healthy loopback peer at a
-                # ~60us round trip for 8KiB yields about 1.0. Calibrated against the
-                # measurement, not chosen: 16384/60000 = 0.273, and 1/0.273 = 3.66.
-                throughput = (8192 * 2) / float(overhead_ns) * 3.66
+            return curve
 
+        path = os.path.join(self._sock_dir, peer + ".sock")
         buckets = max(4, config.FABRIC_LATENCY_BUCKETS // 4)
-        for index in range(buckets):
-            # Spread the buckets across a range that crosses a realistic tau_2, so the
-            # curve has points on both sides of the deadline. A curve that sits entirely
-            # under tau cannot demonstrate clipping, and a test that cannot fail is not a
-            # test.
-            base = 100_000 + index * 900_000 + overhead_ns
-            jitter = self._rng.randint(0, 50_000)
-            # Units are the measured throughput, decaying with latency: a bucket that
-            # arrives later carries less of it. When the socket could not be measured,
-            # `throughput` is 0 and the curve honestly reports no capacity rather than a
-            # formula's worth.
-            units = throughput / (index + 1) if throughput > 0 else 0.0
-            curve.add(base + jitter, units)
+        # One extra sample beyond the buckets so the ramp has a warm-up round trip that
+        # is measured but not reported: the first echo on a fresh socket pays for the
+        # connection setup and would otherwise be the whole curve's floor.
+        samples: list[int] = []
+        for _ in range(buckets + 1):
+            elapsed = self._round_trip_ns(sock, path)
+            if elapsed <= 0:
+                # A round trip that did not complete is not a fast one. Stop measuring
+                # rather than reporting a zero-latency point, which would read as
+                # infinite capacity.
+                break
+            samples.append(elapsed)
+
+        if not samples:
+            return curve
+
+        # Discard the warm-up. The remaining samples are the real distribution, in the
+        # order they were taken, so a machine that is getting busier produces a curve
+        # whose later points arrive later.
+        measured = samples[1:] or samples
+        # Throughput is taken from the fastest observed round trip: it is the capacity
+        # this peer can carry when nothing is queued behind it, which is what a unit of
+        # fabric capacity means.
+        best_ns = max(1, min(measured))
+        throughput = (8192 * 2) / float(best_ns) * 3.66
+        for index, latency_ns in enumerate(measured):
+            # Units decay with position, because a bucket that arrives later carries
+            # less of the capacity that could still meet the deadline. The decay is the
+            # only part that is a model rather than a measurement, and it is stated as
+            # such: measured latency, modelled share.
+            units = throughput / (index + 1)
+            curve.add(latency_ns, units)
         return curve
 
     def _round_trip_ns(self, sock: socket.socket, path: str) -> int:

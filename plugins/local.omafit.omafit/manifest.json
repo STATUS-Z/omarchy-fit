@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.omafit.omafit",
   "name": "Omarchy Fit",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "local",
   "license": "GPL-3.0-or-later",
   "description": "A running cat on the bar, tinted as a traffic light from the omarchy-fit monitor channel. Full green is running perfect. Full red is when running like shit. Hover for numbers; click opens omafit.",
@@ -47,7 +47,7 @@
           "reader"
         ],
         "defaultValue": "cat",
-        "description": "cat — traffic-light running cat; cat+reader — cat plus budget percent; reader — percent only."
+        "description": "cat \u2014 traffic-light running cat; cat+reader \u2014 cat plus budget percent; reader \u2014 percent only."
       },
       {
         "key": "size",
