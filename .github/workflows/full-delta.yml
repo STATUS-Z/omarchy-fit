@@ -143,6 +143,20 @@ jobs:
           sudo journalctl -u omarchy-fit --no-pager -n 20 | grep -iE "foreground|override" || echo "(no foreground line in the journal)"
           echo "--- end journal ---"
 
+          # Wait for the *current* daemon to have written a bundle that shows a deadline.
+          # The restart above starts a new process, and the gate was previously reading a
+          # bundle the previous one had written -- four seconds after the good daemon came
+          # up, with the old file still on disk. Checking the bundle rather than the
+          # clock is the only way to know the measurement reflects this process.
+          for i in $(seq 1 40); do
+            if sudo grep -q '"tasks": [1-9]' /var/lib/omarchy-fit/bundle.json 2>/dev/null; then
+              echo "bundle shows a configured deadline after ~$((i*2))s"
+              break
+            fi
+            sleep 2
+          done
+          sudo journalctl -u omarchy-fit --no-pager -n 3 | tail -n 3
+
           sudo -E env "PATH=$PATH" make full-delta
 
       # Save the cache even when the gate fails: the builds are valid regardless of
