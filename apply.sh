@@ -140,6 +140,24 @@ fi
 systemctl daemon-reload
 systemctl enable --now omarchy-fit.service
 
+# Build the BPF objects if they are not already present. `apply.sh` used to only
+# *install* `bpf/npc.o`, never build it, so a fresh clone -- or a CI runner, where the
+# object is gitignored -- installed a daemon with no NPC observation and printed
+# "note: bpf/npc.o not built" as though that were a normal state. The whole policy path
+# depends on this object, so building it at install time when the toolchain is present
+# is what makes a fresh install actually work.
+#
+# A missing toolchain is still not an install failure: the daemon falls back to the
+# portable backend and the gate reports which loader it used.
+if [ ! -f "$ROOT/bpf/npc.o" ] && [ -x "$ROOT/bpf/build.sh" ]; then
+  if command -v clang >/dev/null 2>&1 && command -v pahole >/dev/null 2>&1; then
+    echo "building the BPF objects"
+    ( cd "$ROOT/bpf" && ./build.sh ) || echo "note: bpf/build.sh failed; the gate will name why"
+  else
+    echo "note: clang or pahole missing; cannot build the BPF objects"
+  fi
+fi
+
 if python3 "$LIB/verify.py" --quiet; then
   if [ -f "$ROOT/bpf/npc.o" ]; then
   install -d /usr/local/lib/omarchy-fit/bpf
