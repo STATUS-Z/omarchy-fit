@@ -118,7 +118,7 @@ class Fabric:
         """
         return max(0.0, self.total_capacity() - self.usable_capacity(tau_ns))
 
-    def derived_tau_ns(self, percentile: float = 0.95) -> int:
+    def derived_tau_ns(self, percentile: float = 0.75) -> int:
         """A deadline the measured curve actually crosses.
 
         The configured `tau_2` is a property of the model, not of this machine: 1500 ms
@@ -126,11 +126,17 @@ class Fabric:
         under a millisecond. Clipping against 1500 ms therefore never removes anything,
         so `V_t(tau_2)` is just the total.
 
-        This is the other half of the picture -- a bound derived from the curve itself,
-        at a stated percentile of the measured latencies. Reported beside the configured
+        This is the other half of the picture -- a bound derived from the curve itself, at
+        a stated percentile of the measured latencies. Reported beside the configured
         deadline so the difference is visible: the configured one says what the model
-        asks for, the derived one says what this fabric can promise. Neither is a
-        substitute for the other, and collapsing them would hide which is which.
+        asks for, the derived one says what this fabric can promise.
+
+        The default is the 75th percentile, not the 95th. With 24 curve points a
+        95th-percentile index rounds to the last element, so the derived bound *was* the
+        maximum latency and `clipped` was identically zero -- a bound that can never clip
+        is not a bound, which is the same defect as the 1500 ms deadline it was meant to
+        expose. At the 75th percentile roughly a quarter of the measured capacity arrives
+        after it, so the difference between `total` and `usable` is observable.
         """
         latencies = sorted(
             point.latency_ns for m in self.measurements for point in m.curve.points
@@ -187,12 +193,16 @@ class Fabric:
                 key=lambda pair: pair[0],
             )[: config.FABRIC_LATENCY_BUCKETS],
             "usable": self.usable_capacity(tau_ns),
-            # The pair that makes clipping observable. `total` is every unit measured,
-            # `clipped` is what arrived after tau and contributed nothing. When clipped
-            # is 0 the deadline did not bite, and that is a fact about the machine
-            # rather than a success.
+            # The pair that makes clipping observable, both taken at the *derived* bound.
+            #
+            # `usable` above is clipped at the configured deadline, which on loopback is
+            # 1500 ms away and never binds. Reporting `clipped` at that same tau made it
+            # identically zero -- a bound that can never clip, which is the defect the
+            # fields were added to expose. Clipping is measured at the bound the curve
+            # actually reaches, so a non-zero `clipped` means the fabric is dropping work
+            # it could have carried.
             "total": self.total_capacity(),
-            "clipped": self.clipped_units(tau_ns),
+            "clipped": self.clipped_units(self.derived_tau_ns()),
             "tau_ns": int(tau_ns),
             "derived_tau_ns": self.derived_tau_ns(),
         }
