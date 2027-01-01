@@ -90,19 +90,27 @@ jobs:
           sudo mkdir -p /etc/systemd/system/omarchy-fit.service.d
           printf '[Service]\nEnvironment=OMARCHY_FIT_FOREGROUND_PID=%s\n' "$WORKLOAD_PID" \
             | sudo tee /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf >/dev/null
+          sudo chmod 0644 /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf
+          echo "drop-in contents:"; sudo cat /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf
           sudo systemctl daemon-reload
           sudo systemctl restart omarchy-fit || true
 
           # Prove the override reached the daemon before trusting any downstream row.
           # Without this the gate reported a green `conservation` on a zero-zero
           # comparison, because the siphon never moved anything -- the override had not
-          # taken effect and nothing said so.
-          sleep 3
+          # taken effect and nothing said so. The previous run printed exactly that:
+          #   daemon main pid: 5430
+          #   WARNING: the override is not in the daemon environment
+          sleep 4
           MAIN=$(systemctl show omarchy-fit -p MainPID --value)
           echo "daemon main pid: $MAIN"
-          sudo tr '\0' '\n' < "/proc/$MAIN/environ" | grep OMARCHY_FIT_FOREGROUND_PID \
+          # `sudo tr < /proc/...` reads as the *invoking* user, because the shell does
+          # the redirection before sudo runs. That reported "not in the environment" on a
+          # machine where the override demonstrably worked. Read it as root properly.
+          sudo cat "/proc/$MAIN/environ" | tr '\0' '\n' | grep OMARCHY_FIT_FOREGROUND_PID \
             || echo "WARNING: the override is not in the daemon environment"
           echo "workload alive: $(test -d /proc/$WORKLOAD_PID && echo yes || echo no)"
+          echo "unit environment:"; systemctl show omarchy-fit -p Environment --value
 
           # Give the first ticks time to measure the fabric, classify the workload, and
           # move a unit through the siphon. Poll the bundle for evidence rather than

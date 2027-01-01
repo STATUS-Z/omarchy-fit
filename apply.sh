@@ -267,6 +267,13 @@ fi
 # binary so the ratatui fallback above stays available -- `omafit2` is the one to
 # run, `omafit` is the one that still works if this fails to build or to start.
 if [ -f "$ROOT/omafit2/CMakeLists.txt" ] && command -v cmake >/dev/null 2>&1; then
+  # The destination directory is created here rather than assumed. The ratatui branch
+  # above creates it, but only inside its own `if` -- and on a machine with no cargo that
+  # branch never runs, so `install` failed with
+  #   install: invalid target '/home/runner/.local/bin/omafit2': No such file or directory
+  # and aborted the rest of apply.sh. That is why CI's daemon came up without the BPF
+  # objects and reported a zero-zero conservation.
+  install -d "$omafit_prefix/bin" "$omafit_prefix/share/applications"
   if [ ! -d "$ROOT/omafit2/build" ]; then
     ( cd "$ROOT/omafit2" && cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF >/dev/null )
   fi
