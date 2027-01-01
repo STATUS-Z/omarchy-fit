@@ -106,6 +106,15 @@ jobs:
       # Save the cache even when the gate fails: the builds are valid regardless of
       # whether a downstream measurement row passed, and throwing them away means the
       # next run pays the full 20 minutes again.
+      #
+      # `if-no-files` is guarded because the previous run reported
+      # "Path Validation Error: Path(s) specified in the action for caching do(es) not
+      # exist" -- when the build fails before turbo writes anything, `.turbo/cache` is
+      # absent and the action errors instead of skipping.
+      - name: Ensure the cache directory exists
+        if: always()
+        run: mkdir -p .turbo/cache
+
       - name: Save build cache
         if: always()
         uses: actions/cache/save@v4

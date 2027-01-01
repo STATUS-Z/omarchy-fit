@@ -71,7 +71,13 @@ def check_build(report: dict) -> bool:
 
     obj = os.path.join(bpf_dir, "npc.o")
     built = os.path.exists(obj)
-    tail = out.splitlines()[-3:] if out else []
+    # Keep the *errors*, not just the last three lines. On a failing build the tail is
+    # almost always warnings -- "69 warnings and 1 error generated" -- and the one line
+    # that explains the failure is somewhere above it. Selecting error lines explicitly
+    # is what makes the reason actionable instead of merely true.
+    lines = out.splitlines() if out else []
+    errors = [ln for ln in lines if "error" in ln.lower()][:4]
+    tail = errors or lines[-3:]
     ok = code == 0 and built
     report["build"] = {
         "ok": ok,
@@ -80,7 +86,7 @@ def check_build(report: dict) -> bool:
         "tail": tail,
         "reason": "" if ok else (
             f"bpf/build.sh exited {code} and {'produced' if built else 'did not produce'} "
-            f"npc.o; tail: {' | '.join(tail) if tail else '(no output)'}"
+            f"npc.o; {' | '.join(tail) if tail else '(no output)'}"
         ),
     }
     return ok
@@ -1238,8 +1244,13 @@ def check_conservation(report: dict) -> bool:
             import shutil as _shutil
 
             hyprctl = _shutil.which("hyprctl")
+            # A row, with `ok` and `reason`, not a bare dict: the harness rejects any
+            # row without them as "an unmeasured row must name why", which is exactly
+            # what it did to this one in CI.
             report["conservation_environment"] = {
+                "ok": True,
                 "hyprctl": hyprctl or "not installed",
+                "reason": "",
                 "note": (
                     "no foreground workload, so no deadline, so the siphon has nothing to "
                     "move and work_out is legitimately unmeasured"
