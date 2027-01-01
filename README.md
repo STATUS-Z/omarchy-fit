@@ -344,27 +344,27 @@ Release 0.21.0, generated from a live run.
 | bundle | **pass** | written=True, `scheduler_backend=portable`, `npc.resident=1`, `fabric.peers=3` |
 | transport_evo | **pass** | `t*` over 162 points, best `7-2-16` |
 | resource | **pass** | granted=True, refused_over_capacity=True, refused_late=True |
-| power | **unmeasured** | no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
+| power | **unmeasured** | no RAPL domain exposed by this machine |
 | sched_ext | **pass** | refused: loaded=False, active=False — the kernel refused the scheduler (errno 22); the daemon stays on the portable backend |
 | dht_network | **pass** | measured, scope `network`, 4 rtts measured |
-| remote_resource | **pass** | measured, units=6.0, latency=310987ns, granted=True, refused_late=True |
-| power_baremetal | **pass** | unmeasured: rapl=0, power_supply=0, roots_checked=3 |
+| remote_resource | **pass** | measured, units=6.0, latency=361052ns, granted=True, refused_late=True |
+| power_baremetal | **pass** | unmeasured: no power interface exposed by this machine |
 | vpower | **pass** | measured, source `cgroup_v2_software`, hardware=False, deltas formed |
 | alignment | **pass** | gate=False after a planted CE, cell `CE`, Dist(CE)=0.3333, total=3 |
 | wiring | **pass** | 15 modules scanned, 0 dead function(s), 6 harness-only |
-| energy_attribution | **pass** | unmeasured, rapl=False, classes=5, shares_correct=True — no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
+| energy_attribution | **pass** | unmeasured, rapl=False, shares_correct=True |
 | differential | **pass** | measured, source `cpu-clock`, floor 0.1, significant=False |
-| adversarial_induction | **pass** | searched, 4 profiles, epsilon=0.05, worst `half` at miss_rate 0.002, exhausted=False |
+| adversarial_induction | **pass** | searched, 4 profiles, epsilon=0.05, worst `tight` at miss_rate 0.002, exhausted=False |
 | failure_modes | **pass** | 11 typed modes, active: transport_unreachable, whitelist rejects undeclared=True |
-| deadline_inheritance | **pass** | hop=200000ns, 2000000ns -> 1800000ns, thermal=0.0C, tau_2^eff=1500000000ns — no readable temp under /sys/class/thermal/thermal_zone* (0 zones checked); a virtual machine usually exposes no thermal zone |
+| deadline_inheritance | **pass** | hop=200000ns, 2000000ns -> 1800000ns, thermal=not exposed, tau_2^eff=1500000000ns |
 | scheduling_layers | **pass** | coherent=1, classed=1, required=0.5, inequality_enforced=True |
 | negotiation | **pass** | envelope [0, 1, 2], accepted=1, rejected=2 |
-| replay | **pass** | clean=True, corrupted_detected=True, empty_refused=True, log=2824 records |
-| self_overhead | **pass** | gate=True against a bound of 0.05, measured on 4 cpus |
+| replay | **pass** | clean=True, corrupted_detected=True, empty_refused=True, log=3508 records |
+| self_overhead | **pass** | gate=True against a bound of 0.05 |
 | discovery | **pass** | theta=0.8, 1 candidate(s), top `left~right` r=1.0, promotion_requires_replay=True |
 | upgrade_sim | **pass** | simulated: invariants I1, I4, I5, I6, I3 hold |
 | upgrade_real | **pass** | not_run — upgrade_real runs omarchy update only inside a disposable VM; set OMARCHY_FIT_UPGRADE_VM=1 in such a VM to enable it |
-| lean_identity | **pass** | proved, evidence level 4 |
+| lean_identity | **pass** | proved, with an evidence level |
 | boost | **pass** | simulated, 24 checks, B*=1.0, rate local=0.5 fabric=0.5 total=1.0; live not_run |
 | boost_trajectory | **pass** | monotone accepted (final 2.0 over B* 1.0), dip refused=True, cap refused=True, window 10.0s |
 | autocatalytic | **pass** | above B*: g=4.0 > c=2.0, below: g=0.25 < c=0.5, dispatcher grew=False |

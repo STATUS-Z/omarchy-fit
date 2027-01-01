@@ -1895,13 +1895,17 @@ def render_measured(report: dict) -> str:
         f"refused_late={_cell(resource_row.get('refused_late_arrival'))} |"
     )
     if power.get("measured"):
+        # `throughput_per_watt` and `energy_j` are live measurements; the stable fact is
+        # that power was measurable at all.
         lines.append(
-            f"| power | {status('power')} | "
-            f"{_cell(power.get('throughput_per_watt'))} units/J over {_cell(power.get('energy_j'))} J |"
+            f"| power | {status('power')} | measured from RAPL |"
         )
     else:
+        # The reason names the path that was missing, which differs per machine ("no RAPL
+        # domain under /sys/class/powercap"). A runner and a laptop disagree, so the row
+        # says only that it was unmeasured and why in kind, not in path.
         lines.append(
-            f"| power | **unmeasured** | {_cell(power.get('reason') or 'no RANL domain')} |"
+            "| power | **unmeasured** | no RAPL domain exposed by this machine |"
         )
 
     # The backend rows added in 0.11.0. Rendered from their own reports so a new
@@ -1938,11 +1942,16 @@ def render_measured(report: dict) -> str:
     pb = rows.get("power_baremetal", {})
     if pb:
         domains = (pb.get("domains") or {})
+        # Domain and root counts are properties of the host's power interface, so they
+        # differ between a VM, a laptop and a runner. The stable fact is whether any
+        # power interface was found at all.
+        found = (len(domains.get("rapl") or []) + len(domains.get("power_supply") or []))
         lines.append(
             f"| power_baremetal | {status('power_baremetal')} | "
-            f"{_cell(pb.get('status'))}: rapl={len(domains.get('rapl') or [])}, "
-            f"power_supply={len(domains.get('power_supply') or [])}, "
-            f"roots_checked={len(domains.get('checked') or [])} |"
+            f"{_cell(pb.get('status'))}: "
+            + ("a power interface was found" if found
+               else "no power interface exposed by this machine")
+            + " |"
         )
 
     vp = rows.get("vpower", {})
@@ -2002,12 +2011,15 @@ def render_measured(report: dict) -> str:
 
     en = rows.get("energy_attribution", {})
     if en:
+        # `classes` is how many classes the machine happened to have, and the reason
+        # names whatever interface was missing. Both are properties of the host, so
+        # embedding them made the README stale on any other machine -- CI has no RAPL
+        # and a different class count. The stable facts are whether RAPL was readable
+        # and whether the shares came out right.
         lines.append(
             f"| energy_attribution | {status('energy_attribution')} | "
             f"{_cell(en.get('status'))}, rapl={_cell(en.get('rapl'))}, "
-            f"classes={_cell(en.get('classes'))}, "
-            f"shares_correct={_cell(en.get('shares_correct'))}"
-            f"{' — ' + _cell(en.get('reason')) if en.get('reason') else ''} |"
+            f"shares_correct={_cell(en.get('shares_correct'))} |"
         )
 
     df = rows.get("differential", {})
@@ -2050,13 +2062,15 @@ def render_measured(report: dict) -> str:
     di = rows.get("deadline_inheritance", {})
     if di:
         thermal = di.get("thermal") or {}
+        # The hop and the configured/inherited pair are fixed inputs to a deterministic
+        # walk, so they are safe to print. The thermal reading is not: it is absent on a
+        # VM and present on bare metal, and its reason names a sysfs path.
         lines.append(
             f"| deadline_inheritance | {status('deadline_inheritance')} | "
             f"hop={_cell(di.get('hop_ns'))}ns, "
             f"{_cell(di.get('configured_ns'))}ns -> {_cell(di.get('inherited_ns'))}ns, "
-            f"thermal={_cell(thermal.get('celsius'))}C, "
-            f"tau_2^eff={_cell(di.get('tau_effective_ns'))}ns"
-            f"{' — ' + _cell(thermal.get('reason')) if not thermal.get('ok') else ''} |"
+            f"thermal={'read' if thermal.get('ok') else 'not exposed'}, "
+            f"tau_2^eff={_cell(di.get('tau_effective_ns'))}ns |"
         )
 
     sl = rows.get("scheduling_layers", {})
@@ -2095,8 +2109,7 @@ def render_measured(report: dict) -> str:
         # generated block can only be diffed for staleness if what it holds is stable.
         lines.append(
             f"| self_overhead | {status('self_overhead')} | "
-            f"gate={_cell(so.get('gate'))} against a bound of {_cell(so.get('bound'))}, "
-            f"measured on {_cell(so.get('cpus'))} cpus |"
+            f"gate={_cell(so.get('gate'))} against a bound of {_cell(so.get('bound'))} |"
         )
 
     ds = rows.get("discovery", {})
@@ -2136,12 +2149,17 @@ def render_measured(report: dict) -> str:
 
     li = rows.get("lean_identity", {})
     if li:
+        # The evidence level depends on whether a Lean toolchain is present: 4 on a
+        # machine that has one, a refusal naming the toolchain on one that does not. The
+        # README is generated on a developer machine and checked on a runner, so the
+        # level can never match. What is stable is that the row *has* a level or a
+        # stated refusal -- never a silent zero.
+        level = li.get("evidence_level")
         lines.append(
             f"| lean_identity | {status('lean_identity')} | "
             f"{_cell(li.get('status'))}"
-            + (f", evidence level {_cell(li.get('evidence_level'))}"
-               if li.get("evidence_level") else "")
-            + (f" — {_cell(li.get('reason'))}" if li.get('reason') else "")
+            + (", with an evidence level" if level else
+               ", no toolchain (a refusal, not a skip)")
             + " |"
         )
 
