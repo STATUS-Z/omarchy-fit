@@ -250,6 +250,30 @@ if [ -f "$ROOT/omafit2/CMakeLists.txt" ] && command -v cmake >/dev/null 2>&1; th
   if [ "$(id -u)" -eq 0 ] && [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
     chown "$USER_NAME:" "$omafit_prefix/bin/omafit2"
   fi
+
+  # omafit2 needs its own desktop entry, with its own app-id. Without one,
+  # `omarchy-launch-or-focus-tui omafit2` finds no window to focus and falls through
+  # to the only entry that exists -- `omafit.desktop`, whose Exec is the ratatui
+  # fallback -- so clicking the bar cat opened the old UI no matter which binary was
+  # installed. The app-id here must match the one the launcher derives from the
+  # command name, or a second click opens a second window instead of focusing the
+  # first.
+  install -d "$omafit_prefix/share/applications"
+  cat > "$omafit_prefix/share/applications/omafit2.desktop" <<DESKTOP2
+[Desktop Entry]
+Type=Application
+Name=Omarchy Fit
+Comment=The execution plane: btop++ with the omarchy-fit bundle
+Exec=omafit2
+Icon=utilities-system-monitor
+Terminal=true
+Categories=System;Monitor;
+Keywords=omarchy;fit;monitor;btop;
+StartupWMClass=org.omarchy.omafit2
+DESKTOP2
+  if [ "$(id -u)" -eq 0 ] && [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+    chown "$USER_NAME:" "$omafit_prefix/share/applications/omafit2.desktop"
+  fi
   echo "installed omafit2 (btop++ + execution plane) to $omafit_prefix/bin/omafit2"
 else
   echo "note: omafit2 not built (need cmake and a C++23 compiler); omafit remains the UI"

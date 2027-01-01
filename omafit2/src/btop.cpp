@@ -89,16 +89,23 @@ using namespace std::chrono_literals;
 using namespace std::literals;
 
 namespace Global {
-	// The menu banner. Upstream spells "btop++" here, which rendered as a logo for a
-	// program the user is not running. This is omafit 2.0: btop++ with the execution
-	// plane, so the banner names it.
+	// The menu banner. Upstream spells "btop++" here; this names the program that is
+	// actually running.
+	//
+	// Width matters more than the lettering. The banner is the main menu's *background*
+	// -- it is drawn at the centre of the screen and the menu items sit inside it --
+	// and the gaps in the art are painted as spaces so the panels underneath cannot
+	// show through. A logo wider than upstream's therefore covers more of the memory
+	// and process boxes than the menu needs, and the result reads as a corrupted
+	// screen rather than a menu. This is deliberately the same width as the original
+	// six-row art.
 	const vector<array<string, 2>> Banner_src = {
-		{"#E62525", "                 ██████╗ ███╗   ███╗ █████╗ ███████╗██╗████████╗"},
-		{"#CD2121", "                ██╔═══██╗████╗ ████║██╔══██╗██╔════╝██║╚══██╔══╝"},
-		{"#B31D1D", "                ██║   ██║██╔████╔██║███████║█████╗  ██║   ██║   "},
-		{"#9A1919", "                ██║   ██║██║╚██╔╝██║██╔══██║██╔══╝  ██║   ██║   "},
-		{"#801414", "                ╚██████╔╝██║ ╚═╝ ██║██║  ██║██║     ██║   ██║   "},
-		{"#000000", "                 ╚═════╝ ╚═╝     ╚═╝╚═╝  ╚═╝╚═╝     ╚═╝   ╚═╝   "},
+		{"#E62525", " ██████╗ ███╗   ███╗ █████╗ ███████╗██╗████████╗"},
+		{"#CD2121", "██╔═══██╗████╗ ████║██╔══██╗██╔════╝██║╚══██╔══╝"},
+		{"#B31D1D", "██║   ██║██╔████╔██║███████║█████╗  ██║   ██║   "},
+		{"#9A1919", "██║   ██║██║╚██╔╝██║██╔══██║██╔══╝  ██║   ██║   "},
+		{"#801414", "╚██████╔╝██║ ╚═╝ ██║██║  ██║██║     ██║   ██║   "},
+		{"#000000", " ╚═════╝ ╚═╝     ╚═╝╚═╝  ╚═╝╚═╝     ╚═╝   ╚═╝   "},
 	};
 	const string Version = "2.0";
 
