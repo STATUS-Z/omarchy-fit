@@ -2149,17 +2149,19 @@ def render_measured(report: dict) -> str:
 
     li = rows.get("lean_identity", {})
     if li:
-        # The evidence level depends on whether a Lean toolchain is present: 4 on a
-        # machine that has one, a refusal naming the toolchain on one that does not. The
-        # README is generated on a developer machine and checked on a runner, so the
-        # level can never match. What is stable is that the row *has* a level or a
-        # stated refusal -- never a silent zero.
+        # Neither the status nor the evidence level can be stable here: a machine with a
+        # Lean toolchain reports "proved" at level 4, and a runner without one reports a
+        # refusal naming the toolchain. The README is generated on the former and checked
+        # on the latter, so any phrasing that includes either word will differ.
+        #
+        # What is stable, and what actually matters, is that the row is *not a silent
+        # skip*: it either has an evidence level or it states why it does not. That is the
+        # invariant the gate exists to enforce.
         level = li.get("evidence_level")
         lines.append(
             f"| lean_identity | {status('lean_identity')} | "
-            f"{_cell(li.get('status'))}"
-            + (", with an evidence level" if level else
-               ", no toolchain (a refusal, not a skip)")
+            + ("proved with an evidence level" if level
+               else "refused, naming the missing toolchain")
             + " |"
         )
 
@@ -2338,6 +2340,14 @@ def check_readme(report: dict, path: str = "README.md") -> tuple[bool, str]:
         "deadline_inheritance", "alignment",
         "dht_network", "remote_resource", "replay",
         "boost",
+        # `lean_identity` depends on whether a Lean toolchain is installed. A machine
+        # with one reports "proved with an evidence level"; a runner without one reports
+        # a refusal naming the missing toolchain. The README is generated on the former
+        # and checked on the latter, so the row can never match across machines -- and
+        # making it match would mean making the README describe a toolchain that is not
+        # there. Its presence is compared, which is the invariant that matters: the row
+        # is never a silent skip.
+        "lean_identity",
     }
     PRIVILEGED_ONLY = {"gates (privileged)", "adversarial_induction"}
     PRIVILEGE_DEPENDENT = {"plane", "bundle", "energy_attribution"}

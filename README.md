@@ -364,7 +364,7 @@ Release 0.21.0, generated from a live run.
 | discovery | **pass** | theta=0.8, 1 candidate(s), top `left~right` r=1.0, promotion_requires_replay=True |
 | upgrade_sim | **pass** | simulated: invariants I1, I4, I5, I6, I3 hold |
 | upgrade_real | **pass** | not_run — upgrade_real runs omarchy update only inside a disposable VM; set OMARCHY_FIT_UPGRADE_VM=1 in such a VM to enable it |
-| lean_identity | **pass** | proved, with an evidence level |
+| lean_identity | **pass** | proved with an evidence level |
 | boost | **pass** | simulated, 24 checks, B*=1.0, rate local=0.5 fabric=0.5 total=1.0; live not_run |
 | boost_trajectory | **pass** | monotone accepted (final 2.0 over B* 1.0), dip refused=True, cap refused=True, window 10.0s |
 | autocatalytic | **pass** | above B*: g=4.0 > c=2.0, below: g=0.25 < c=0.5, dispatcher grew=False |
