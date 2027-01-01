@@ -74,13 +74,32 @@ jobs:
         # fail with unrelated-looking reasons.
         run: |
           sudo ./apply.sh || echo "apply.sh reported a problem; the gate will name it"
-          sudo systemctl start omarchy-fit || true
-          # Give the first ticks time to measure the fabric and classify a workload.
+
+          # A runner has no compositor, so the daemon sees no focused window, so no
+          # deadline is configured, so the siphon has nothing to move and `conservation`
+          # is legitimately unmeasurable. Point the daemon at a real process instead:
+          # the override makes the whole chain run against work that actually exists,
+          # which is what the row is supposed to measure.
+          #
+          # Without this the gate has been red on this branch since before 0.21.0, with
+          # `work_out unmeasured` -- a true statement about a bare runner and not a
+          # defect in the fit.
+          setsid sh -c 'while :; do :; done' >/dev/null 2>&1 &
+          WORKLOAD_PID=$!
+          echo "synthetic foreground workload: $WORKLOAD_PID"
+          sudo mkdir -p /etc/systemd/system/omarchy-fit.service.d
+          printf '[Service]\nEnvironment=OMARCHY_FIT_FOREGROUND_PID=%s\n' "$WORKLOAD_PID" \
+            | sudo tee /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl restart omarchy-fit || true
+
+          # Give the first ticks time to measure the fabric, classify the workload, and
+          # move a unit through the siphon.
           for i in $(seq 1 30); do
             sudo systemctl is-active --quiet omarchy-fit && break
             sleep 2
           done
-          sleep 15
+          sleep 20
           sudo systemctl is-active omarchy-fit || echo "daemon is not active"
           sudo -E env "PATH=$PATH" make full-delta
 

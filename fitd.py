@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import time
 
 import bundle
@@ -244,9 +245,21 @@ class Fit:
     def foreground_pid():
         """The focused window's pid, cached across ticks that do not change focus.
 
-        Forking `hyprctl activewindow -j` costs **87.6 ms** measured — a fork, an
-        exec, a compositor round trip, and JSON parsing. At 1 Hz that is 8.8% of a
-        core for a value that changes only when the user switches windows.
+        An explicit override wins when `OMARCHY_FIT_FOREGROUND_PID` is set. Without it
+        a headless machine -- a CI runner, a server, a freshly booted box with no
+        compositor -- has no focused window, so no deadline is configured, so the siphon
+        has nothing to move and `conservation` can never be measured. That is not a
+        defect in the fit; it is the fit honestly reporting that it has no foreground
+        workload to fit.
+
+        The override makes that state testable: point it at a real process and the whole
+        chain runs -- deadline, siphon, fabric growth, conservation -- against work that
+        genuinely exists. It is deliberately an environment variable rather than a
+        config file, because it describes the running environment rather than a
+        preference, and a stale value in a config file would silently misclassify the
+        machine.
+
+        A pid that no longer exists is reported as no foreground rather than reused.
 
         The cache is keyed on the focused window's **address**, which the query
         already returns, so a hit costs one `hyprctl` call and no JSON work beyond
@@ -265,6 +278,34 @@ class Fit:
         is no longer focused, which is the same silent-blindness failure as a stale
         compositor signature.
         """
+        # The explicit override, checked before any compositor work. A pid that has
+        # exited is reported as no foreground rather than returned as a stale identity.
+        override = os.environ.get("OMARCHY_FIT_FOREGROUND_PID", "").strip()
+        if override:
+            try:
+                candidate = int(override)
+            except ValueError:
+                print(f"omarchy-fit: foreground override {override!r} is not an int",
+                      file=sys.stderr, flush=True)
+                return None
+            # Liveness is checked by looking for the process, not by signalling it.
+            #
+            # `os.kill(pid, 0)` is the usual idiom and it is wrong here: the unit runs
+            # with `NoNewPrivileges=yes` and a bounded capability set, so root cannot
+            # signal a process in another cgroup and the call raises EPERM. That was
+            # indistinguishable from "the process is gone" and silently disabled the
+            # override -- the daemon logged
+            # "foreground override pid N is not alive: PermissionError: Operation not
+            # permitted" once the failure started naming itself.
+            #
+            # `/proc/<pid>` is readable across the boundary and answers the actual
+            # question: does this pid exist?
+            if not os.path.isdir(f"/proc/{candidate}"):
+                print(f"omarchy-fit: foreground override pid {candidate} does not exist",
+                      file=sys.stderr, flush=True)
+                return None
+            return candidate
+
         cache = Fit._focus_cache
 
         raw = Fit._hyprctl_activewindow()
