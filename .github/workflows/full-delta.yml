@@ -112,6 +112,12 @@ jobs:
           echo "workload alive: $(test -d /proc/$WORKLOAD_PID && echo yes || echo no)"
           echo "unit environment:"; systemctl show omarchy-fit -p Environment --value
 
+          # Ask the *installed* module what it resolves, not what the environment says.
+          # The two disagreed on the previous run: the override was demonstrably in the
+          # daemon's environment, and the bundle still reported no deadline. This prints
+          # the function's own answer so the next failure names the branch it took.
+          sudo env OMARCHY_FIT_FOREGROUND_PID="$WORKLOAD_PID" python3 -c 'import sys,os; sys.path.insert(0,"/usr/local/lib/omarchy-fit"); import fitd; print("installed:", fitd.__file__); print("env:", os.environ.get("OMARCHY_FIT_FOREGROUND_PID")); print("foreground_pid:", fitd.Fit.foreground_pid()); print("proc exists:", os.path.isdir("/proc/"+os.environ.get("OMARCHY_FIT_FOREGROUND_PID","0")))'
+
           # Give the first ticks time to measure the fabric, classify the workload, and
           # move a unit through the siphon. Poll the bundle for evidence rather than
           # sleeping a guessed interval: `conservation` needs `siphon.units` to be
