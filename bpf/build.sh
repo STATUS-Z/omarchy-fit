@@ -75,16 +75,19 @@ for line in lines:
         continue
     if stripped == "typedef __builtin_va_list va_list;":
         continue
-    # pahole sometimes emits a member whose type it never defined. `single` is one such
-    # type: the header then fails with
-    #   vmlinux.h:37659:2: error: unknown type name 'single'
-    # at column 2, which is a *use* inside a struct rather than the typedef itself --
-    # so stripping `typedef ... single;` was not enough and CI kept failing.
+    # pahole emits a member whose type it never defined, and the exact shape matters:
     #
-    # Any line that names `single` as a type is dropped. Nothing in this program
-    # references it, and inventing a definition would be fabricating kernel semantics to
-    # satisfy a compiler.
-    if re.search(r"\bsingle\b", stripped) and stripped.endswith(";"):
+    #   single double              ratio;                /*    32     8 */
+    #
+    # That is an x87 80-bit float whose BTF names it `single double`, which is not valid
+    # C. The first two attempts at this were wrong in instructive ways: stripping
+    # `typedef ... single;` removed the definition and left the reference, and requiring
+    # the line to end with `;` missed this one because it ends with a comment.
+    #
+    # Any line naming `single` as a type is dropped, whatever follows it. Nothing in this
+    # program references it, and inventing a definition would be fabricating kernel
+    # semantics to satisfy a compiler.
+    if re.search(r"\bsingle\b", stripped):
         continue
     kept.append(line)
 open(dst, "w", encoding="utf-8").write("".join(kept))
