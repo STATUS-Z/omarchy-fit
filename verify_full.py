@@ -1878,12 +1878,14 @@ def render_measured(report: dict) -> str:
         f"`fabric.peers={_cell(bundle_row.get('fabric_peers'))}` |"
     )
     lines.append(
+        # The winning genome is deterministic (it comes from a seeded search over a fixed
+        # space); `best_score` is not, because it is computed from a measured curve. The
+        # genome is the stable fact worth recording, and the score lives in the report.
         f"| transport_evo | {status('transport_evo')} | "
         f"`t*` over {_cell(evo.get('genome_size'))} points, "
         f"best `{_cell((evo.get('best') or {}).get('peers'))}-"
         f"{_cell((evo.get('best') or {}).get('fanout'))}-"
-        f"{_cell((evo.get('best') or {}).get('k_bucket'))}` "
-        f"scoring {_cell(evo.get('best_score'))} |"
+        f"{_cell((evo.get('best') or {}).get('k_bucket'))}` |"
     )
     resource_row = rows.get("resource", {})
     lines.append(
@@ -1915,11 +1917,14 @@ def render_measured(report: dict) -> str:
         )
     dn = rows.get("dht_network", {})
     if dn:
+        # The rtts and the bind host are properties of the machine the gate ran on, not
+        # of the code. Embedding them made the README stale the moment it was checked on
+        # a different machine -- CI's bind host is a runner address, this box's is a LAN
+        # address. The stable facts are the scope and whether it measured.
         lines.append(
             f"| dht_network | {status('dht_network')} | "
             f"{_cell(dn.get('status'))}, scope `{_cell(dn.get('scope'))}`, "
-            f"bind `{_cell(dn.get('bind_host'))}`, "
-            f"rtts {_cell(dn.get('measured_rtt_ns'))} |"
+            f"{len(dn.get('measured_rtt_ns') or [])} rtts measured |"
         )
     rr = rows.get("remote_resource", {})
     if rr:
@@ -1942,17 +1947,33 @@ def render_measured(report: dict) -> str:
 
     vp = rows.get("vpower", {})
     if vp:
-        pmu = vp.get("pmu") or {}
-        extra = ""
-        if vp.get("status") != "measured" and vp.get("reason"):
-            extra = " — " + _cell(vp.get("reason"))
+        # The deltas and the refusal reason are reported as *verdicts*, not as measured
+        # numbers.
+        #
+        # `delta_T` and `delta_rho` change on every run (two consecutive runs measured
+        # 8.31e-05 and 1.32e-04), and the refusal reason embeds the horizon it refused
+        # on ("over H_reader (114504000 ns > 100000000 ns)"). Embedding either made
+        # `make readme-check` fail on every run after the first, because the README was
+        # stale by definition the moment a new measurement was taken.
+        #
+        # What is stable is the *shape*: the source, whether hardware counters were used,
+        # whether the deltas formed, and -- when it refused -- the bound it refused
+        # against. That is what a reader needs from a table in a document; the numbers
+        # belong in the report, where they are dated.
+        deltas_formed = (vp.get("delta_throughput_index") is not None
+                         and vp.get("delta_capacity_density") is not None)
+        # Keep only the named bound from a refusal, not the measurements in it.
+        bound = ""
+        reason_text = str(vp.get("reason") or "")
+        if "over " in reason_text:
+            bound = reason_text.split("over ", 1)[1].split(" (", 1)[0].strip()
+        verdict = ("deltas formed" if deltas_formed else
+                   f"refused over {bound}" if bound else "deltas did not form")
         lines.append(
             f"| vpower | {status('vpower')} | "
             f"{_cell(vp.get('status'))}, source `{_cell(vp.get('source'))}`, "
             f"hardware={_cell(vp.get('hardware'))}, "
-            f"delta_T={_cell(vp.get('delta_throughput_index'))}, "
-            f"delta_rho={_cell(vp.get('delta_capacity_density'))}"
-            f"{extra} |"
+            f"{verdict} |"
         )
 
     # ---- the composition layer -------------------------------------------
@@ -1991,11 +2012,12 @@ def render_measured(report: dict) -> str:
 
     df = rows.get("differential", {})
     if df:
+        # Same reasoning as `self_overhead`: `delta` is measured per run. The stable
+        # facts are the source, the floor it was compared against, and the verdict.
         lines.append(
             f"| differential | {status('differential')} | "
             f"{_cell(df.get('status'))}, source `{_cell(df.get('source'))}`, "
-            f"delta={_cell(df.get('delta'))} "
-            f"(floor {_cell(df.get('floor'))}), "
+            f"floor {_cell(df.get('floor'))}, "
             f"significant={_cell(df.get('significant'))} |"
         )
 
@@ -2068,11 +2090,13 @@ def render_measured(report: dict) -> str:
 
     so = rows.get("self_overhead", {})
     if so:
+        # The ratio is a live measurement (0.004941 one run, different the next), so the
+        # table reports the *bound it was tested against* and whether the gate held. A
+        # generated block can only be diffed for staleness if what it holds is stable.
         lines.append(
             f"| self_overhead | {status('self_overhead')} | "
-            f"ratio={_cell(so.get('ratio'))}, bound={_cell(so.get('bound'))}, "
-            f"gate={_cell(so.get('gate'))}, over {_cell(so.get('interval_s'))}s "
-            f"on {_cell(so.get('cpus'))} cpus |"
+            f"gate={_cell(so.get('gate'))} against a bound of {_cell(so.get('bound'))}, "
+            f"measured on {_cell(so.get('cpus'))} cpus |"
         )
 
     ds = rows.get("discovery", {})
