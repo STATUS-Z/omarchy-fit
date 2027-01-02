@@ -17,12 +17,14 @@ model file; the daemon does not invent numbers for it.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
+import uuid
 
 import bundle
 import cgraph
@@ -40,6 +42,13 @@ class Fit:
     # The focused window's address and pid, refreshed only when it changes. A class
     # attribute so the static `foreground_pid()` can share it without an instance.
     _focus_cache: dict = {}
+
+    # This process's identity, recorded once and written into every bundle. A random
+    # token as well as the start time, so a reused pid after a restart cannot be mistaken
+    # for the same writer -- which is exactly the confusion that made a stale bundle and
+    # a live daemon look identical.
+    _started_at: str = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    _instance: str = uuid.uuid4().hex[:12]
 
     def __init__(self):
         self.graph = cgraph.Coupling()
@@ -862,6 +871,11 @@ class Fit:
                 bundle.Bundle(
                     updated=model["updated"],
                     ticks=model["ticks"],
+                    # Which process wrote this. See `Bundle.pid` for why: without it a
+                    # stale file and a live daemon are indistinguishable.
+                    pid=os.getpid(),
+                    started_at=Fit._started_at,
+                    instance=Fit._instance,
                     foreground=model["foreground"],
                     foreground_class=model["foreground_class"],
                     k_pi=model["k_pi"],

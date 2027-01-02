@@ -19,7 +19,10 @@
   "stale_after_s": 6,
   "over_budget_at": 1.0,
   "tight_at": 0.8,
-  "lawful_cells": ["LG", "LN"],
+  "lawful_cells": [
+    "LG",
+    "LN"
+  ],
   "unlawful_color": "temp_end",
   "tight_color": "temp_mid",
   "lawful_color": "cpu_start",
@@ -47,7 +50,10 @@
     "self_overhead.ratio",
     "policy.weights",
     "policy.arbitration.share",
-    "policy.arbitration.ok"
+    "policy.arbitration.ok",
+    "pid",
+    "instance",
+    "started_at"
   ],
   "boundary_semantics": {
     "over_budget_at": "reader.fraction >= over_budget_at is over budget",

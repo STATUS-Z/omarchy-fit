@@ -155,7 +155,17 @@ jobs:
             fi
             sleep 2
           done
-          sudo journalctl -u omarchy-fit --no-pager -n 3 | tail -n 3
+
+          # Print the exact evidence the gate will read, immediately before it runs,
+          # including which process wrote it. Two rounds were spent discovering that
+          # "the deadline appeared" and "the gate saw a deadline" were different claims.
+          # The bundle now carries the writer's pid and instance, so a stale file is
+          # distinguishable from a live daemon instead of being inferred from timing.
+          echo "--- bundle immediately before the gate ---"
+          sudo python3 -c 'import json; b=json.load(open("/var/lib/omarchy-fit/bundle.json")); print("writer pid:", b.get("pid"), "instance:", b.get("instance"), "started:", b.get("started_at")); print("updated:", b.get("updated"), "ticks:", b.get("ticks")); print("deadline.tasks:", (b.get("deadline") or {}).get("tasks")); print("siphon:", (b.get("siphon") or {}).get("status"), (b.get("siphon") or {}).get("units")); print("received:", (b.get("plane_reasons") or {}).get("deadline_received"))'
+          MAIN_NOW=$(systemctl show omarchy-fit -p MainPID --value)
+          echo "daemon MainPID now: $MAIN_NOW  (must match the writer pid above)"
+          echo "--- end bundle ---"
 
           sudo -E env "PATH=$PATH" make full-delta
 

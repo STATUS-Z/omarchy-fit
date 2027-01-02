@@ -413,6 +413,14 @@ class ExecutionPlane:
             inherited = {int(pid): int(ns) for pid, ns in deadlines.items()
                          if ns and int(ns) > 0}
 
+        # Record what arrived, always -- not only when it was empty. The daemon logs
+        # "tick_plane assembling 1 deadline(s)" while the bundle says "received 0", and
+        # both are true only if they describe different ticks. Carrying the count in the
+        # bundle makes every written document say which tick it is, so the disagreement
+        # cannot survive another round.
+        delta.reasons["deadline_received"] = (
+            f"{len(deadlines or {})} deadline(s) arrived, {len(inherited)} usable")
+
         # Inheritance tightens a partner's deadline by the hop it takes to reach it.
         # Kept separate from the configured set so `tasks` counts what is actually
         # being enforced, not what was configured before the walk.
@@ -1090,6 +1098,12 @@ class ExecutionPlane:
                 f"{len(residents)} NPC(s) resident but no class weights were "
                 "supplied, so no policy could be applied",
             )
+            # Still publish the policy block. Returning here left `policy: {}`, and the
+            # contract requires `policy.weights` and `policy.arbitration` -- so a tick
+            # with resident NPCs but no weights produced a bundle that failed its own
+            # contract. The weights the plane already wrote are a fact about the machine
+            # whether or not this tick applied any.
+            delta.policy = self._policy_snapshot({})
             return
 
         # Policy is applied to the cgroup each NPC's class maps to.

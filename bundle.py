@@ -254,6 +254,22 @@ class Bundle:
     schema_version: int = SCHEMA_VERSION
     updated: str = ""
     ticks: int = 0
+
+    # Which process wrote this document.
+    #
+    # The bundle carried no writer identity at all, so when the deadline appeared in one
+    # reading and was absent in the next there was no way to tell whether those were the
+    # same daemon, a restart, or a stale file. That ambiguity cost several investigation
+    # rounds: `tick_plane assembling 1 deadline(s)` and `received 0 deadline(s)` are both
+    # true if they describe different processes, and nothing on disk distinguished them.
+    #
+    # `pid` and `started_at` are enough to answer "is this the daemon I just started?".
+    # `tick` is already above, and `instance` is a random per-process token so a reused
+    # pid after a restart cannot masquerade as the same writer.
+    pid: int = 0
+    started_at: str = ""
+    instance: str = ""
+
     foreground: str | None = None
     foreground_class: str | None = None
     k_pi: int = 0
