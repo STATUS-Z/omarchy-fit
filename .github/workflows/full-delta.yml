@@ -88,6 +88,11 @@ jobs:
           WORKLOAD_PID=$!
           echo "synthetic foreground workload: $WORKLOAD_PID"
           sudo mkdir -p /etc/systemd/system/omarchy-fit.service.d
+          # Remove any drop-in from an earlier run before writing this one. A leftover
+          # pointing at a dead pid makes the daemon reject the override while its
+          # environment still holds a value -- reproduced locally: the bundle reported
+          # `foreground: None` with the variable plainly set.
+          sudo rm -f /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf
           printf '[Service]\nEnvironment=OMARCHY_FIT_FOREGROUND_PID=%s\n' "$WORKLOAD_PID" \
             | sudo tee /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf >/dev/null
           sudo chmod 0644 /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf
