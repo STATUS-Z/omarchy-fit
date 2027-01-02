@@ -1,0 +1,9 @@
+{
+  "name": "omafit2",
+  "version": "0.21.0",
+  "private": true,
+  "description": "btop++ plus the execution plane. ~5 min on two cores, and the largest single cost in CI. `-j1` is deliberate: one cc1plus peaks at 429 MB, so -j4 thrashes swap on a 5.7 GB machine.",
+  "scripts": {
+    "build": "cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build build -j1"
+  }
+}

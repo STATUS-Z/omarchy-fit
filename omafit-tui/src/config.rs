@@ -85,6 +85,51 @@ pub fn ensure_config_dir(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+/// Save the choices a user made interactively, so the next run starts there.
+///
+/// Written as a separate `state` file rather than by rewriting `omafit.conf`,
+/// because a user edits that file by hand and a program that rewrites it will
+/// eventually eat a comment or a setting it did not know about. This file is
+/// owned entirely by the program, so it can be replaced wholesale.
+pub fn save_state(cfg: &Config, preset: u8, sort: &str, symbol: &str) -> Result<()> {
+    ensure_config_dir(cfg)?;
+    let path = cfg.config_dir.join("state");
+    let body = format!(
+        "# written by omafit on exit; safe to delete\npreset = {preset}\nsort = {sort}\nsymbol = {symbol}\n"
+    );
+    fs::write(path, body).context("write state")?;
+    Ok(())
+}
+
+/// Read the saved state, or defaults when there is none.
+pub fn load_state(cfg: &Config) -> (u8, String, String) {
+    let path = cfg.config_dir.join("state");
+    let mut preset = 1u8;
+    let mut sort = String::from("name");
+    let mut symbol = String::from("braille");
+    let Ok(text) = fs::read_to_string(path) else {
+        return (preset, sort, symbol);
+    };
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let v = v.trim();
+        match k.trim() {
+            "preset" => {
+                if let Ok(n) = v.parse::<u8>() {
+                    if (1..=4).contains(&n) {
+                        preset = n;
+                    }
+                }
+            }
+            "sort" => sort = v.to_string(),
+            "symbol" => symbol = v.to_string(),
+            _ => {}
+        }
+    }
+    (preset, sort, symbol)
+}
+
 pub fn write_default_conf_if_missing(cfg: &Config) -> Result<()> {
     ensure_config_dir(cfg)?;
     let path = cfg.config_dir.join("omafit.conf");

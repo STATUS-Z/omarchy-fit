@@ -171,6 +171,16 @@ def run(
     Raises ValueError for parameters that violate `runtime <= deadline <= period`
     before spawning anything, so the error names the caller's mistake.
     """
+    # A shorter period must carry a shorter deadline with it. The kernel requires
+    # `runtime <= deadline <= period`, so capping the period alone is invalid -- it
+    # produced `need runtime <= deadline <= period, got 1000000 / 1500000000 / 50000000`
+    # and the run reported "invalid" instead of measuring anything. Scaling both keeps
+    # the genome's margin meaningful while fitting inside a gate's patience.
+    if period_ns < deadline_ns:
+        deadline_ns = period_ns
+    if deadline_ns < runtime_ns:
+        runtime_ns = deadline_ns
+
     if not (runtime_ns <= deadline_ns <= period_ns):
         raise ValueError(
             f"need runtime <= deadline <= period, got "
@@ -178,10 +188,25 @@ def run(
         )
 
     # Keep the run bounded: never more than the induction cap.
+    #
+    # The cap is in *seconds of wall clock*, and a deadline run's duration is
+    # `periods * period_ns`, not `periods * work_ns`. With a 1.5 s period and a 30 s cap
+    # that is 20 periods, which take 30 s of sleeping even though the work per period is
+    # 250 us -- so the subprocess timeout (`budget_s + 10`) was 40 s and a run took 30 s
+    # of pure sleep. Six of those in `nas.search_measured` is three minutes, which is why
+    # the gate appeared to hang: it was waiting out a sleep it had asked for.
     budget_s = min(timeout_s or config.INDUCTION_MAX_SECONDS, config.INDUCTION_MAX_SECONDS)
+    fits = max(1, int(budget_s * 1e9 / period_ns))
     if periods is None:
-        periods = max(50, int(budget_s * 1e9 / period_ns))
-    periods = min(periods, int(budget_s * 1e9 / period_ns))
+        periods = max(50, fits)
+    periods = min(periods, fits)
+
+    # The subprocess timeout has to cover the *sleep*, not the work. `budget_s + 10`
+    # assumed a CPU-bound run; a deadline run spends almost all of its wall clock
+    # waiting for the next period boundary. Measured: 20 periods at a 1.5 s period took
+    # 43.65 s against a 40 s timeout, so the run was killed and reported as a timeout
+    # rather than as a measurement.
+    wall_s = (periods * period_ns) / 1e9
     if work_ns is None:
         # Work must fit inside the runtime budget with margin, or the run
         # measures the budget rather than the machine.
@@ -205,19 +230,28 @@ def run(
         start_new_session=True,
     )
     try:
-        stdout, stderr = proc.communicate(timeout=budget_s + 10)
+        stdout, stderr = proc.communicate(timeout=wall_s + 10)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         except OSError:
             pass
-        proc.wait(timeout=5)
+        # Reap without a second timeout. The process group was just SIGKILLed, so it
+        # cannot run again; `wait(timeout=5)` raised TimeoutExpired here anyway, because
+        # a killed process group can still take a moment to be reaped by init and an
+        # exception raised *inside* the recovery path turned a clean "killed" result into
+        # a traceback. Waiting without a bound is safe precisely because the kill is
+        # unconditional and SIGKILL cannot be caught.
+        try:
+            proc.wait()
+        except OSError:
+            pass
         return DeadlineRun(
             runtime_ns=runtime_ns,
             deadline_ns=deadline_ns,
             period_ns=period_ns,
             ok=False,
-            problem=f"workload exceeded {budget_s + 10}s and was killed",
+            problem=f"workload exceeded {wall_s + 10:.0f}s and was killed",
         )
 
     for line in reversed(stdout.strip().splitlines()):

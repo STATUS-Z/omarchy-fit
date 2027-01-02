@@ -52,6 +52,41 @@ def policy_label(policy_id: int) -> str:
     return POLICIES.get(policy_id, POLICIES[DEFAULT_POLICY])[0]
 
 
+# Which policy a class gets, decided from its own signature rather than left at a
+# default. The signature is the two subsystems the class's work is dominated by
+# (`sched-syscall`, `mm-security`, ...), so it names the workload's shape directly.
+#
+# This matters more than it looks. With every NPC on the default policy, the whole
+# table collapsed to one multiplier and the weight became a constant -- the policy
+# layer could not discriminate between a latency-sensitive workload and a batch one,
+# which is the only thing it exists to do.
+_POLICY_BY_DOMINANT: dict[str, int] = {
+    # Latency-sensitive: a blocked scheduler or a syscall in the hot path is felt
+    # immediately by the foreground process.
+    "sched": 0,
+    "syscall": 0,
+    "ipc": 0,
+    # Throughput: memory movement and filesystem work are measured in completed work,
+    # not in how fast one call returns.
+    "mm": 2,
+    "fs": 2,
+    "net": 2,
+}
+
+
+def policy_for(signature: str) -> int:
+    """The policy for a class, from the subsystems its work is dominated by.
+
+    Falls back to balanced when the signature names nothing recognised, and says so by
+    returning the default rather than inventing a preference.
+    """
+    for part in signature.split("-"):
+        chosen = _POLICY_BY_DOMINANT.get(part.strip().lower())
+        if chosen is not None:
+            return chosen
+    return DEFAULT_POLICY
+
+
 def policy_multiplier(policy_id: int) -> float:
     return POLICIES.get(policy_id, POLICIES[DEFAULT_POLICY])[1]
 
@@ -188,12 +223,28 @@ def apply_all_weighted(npcs: list[dict], class_to_cgroup: dict[str, str],
         except PolicyError as exc:
             errors.append(str(exc))
 
+    # Read the weights back from the kernel. `apply_policy` returning a number only
+    # proves the write was attempted; a cgroup whose weight was rewritten by someone
+    # else, or whose write was silently clamped, would still look applied. The
+    # read-back is what turns "policy applied" into a fact about the machine.
+    readback: dict[str, int] = {}
+    divergence: list[str] = []
+    for cgroup in set(digest_to_cgroup.values()):
+        path = os.path.join(cg_root, cgroup, "cpu.weight")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                readback[cgroup] = int(handle.read().strip())
+        except (OSError, ValueError) as exc:
+            divergence.append(f"could not read {path}: {exc}")
+    errors.extend(divergence)
+
     return {
         "applied": applied,
         "deferred": deferred,
         "errors": errors,
         "backend": "portable",
         "policies": {pid: label for pid, (label, _) in POLICIES.items()},
+        "readback": readback,
     }
 
 def class_digest(signature: str) -> int:

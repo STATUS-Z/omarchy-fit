@@ -492,6 +492,14 @@ def measure(run_ms: int = 200, draw=None, provider=None, pmu: bool = False) -> V
         result.reason = f"the draw reported: {drawn.problem}"
 
     if not pmu:
+        # Say why the hardware deltas are absent. They were left null with no reason,
+        # which is the silent default this project forbids: a reader could not tell
+        # "no PMU was requested" from "the PMU ran and produced nothing".
+        # `verify_no_silent_defaults` reported exactly that as
+        # `vpower.delta_ipc: null with no reason`, and it was right to.
+        if not result.reason:
+            result.reason = ("PMU not requested, so delta_ipc and delta_bw are absent; "
+                             "the software deltas above are the measurement")
         return result
 
     seen = probe()
@@ -518,6 +526,21 @@ def measure(run_ms: int = 200, draw=None, provider=None, pmu: bool = False) -> V
         result.delta_bw = round(draw_mpc - local_mpc, 6)
         result.hardware = True
         result.source = SOURCE_BOTH
+    else:
+        # Say why the hardware deltas are absent. They were left null with no reason,
+        # which is precisely the silent default this project forbids: a reader could not
+        # tell "no PMU on this machine" from "the PMU ran and produced nothing".
+        #
+        # `verify_no_silent_defaults` caught it as `vpower.delta_ipc: null with no
+        # reason`, and it was right to.
+        if not (pmu_local.ok and pmu_draw.ok):
+            why = pmu_local.problem or pmu_draw.problem or "the PMU counters did not open"
+        elif not (pmu_local.hardware and pmu_draw.hardware):
+            why = ("the PMU opened but is not counting hardware events; a virtual machine "
+                   "usually exposes no architectural PMU to the guest")
+        else:
+            why = "the two windows used different PMU sources, so their IPC is not comparable"
+        result.reason = (result.reason + "; " if result.reason else "") + why
     return result
 
 

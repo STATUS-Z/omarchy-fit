@@ -27,12 +27,66 @@ pub struct Bundle {
     pub plane_reasons: HashMap<String, String>,
     #[serde(default)]
     pub self_overhead: Option<SelfOverhead>,
+    #[serde(default)]
+    pub counters: Option<Counters>,
+    #[serde(default)]
+    pub resource: Option<Resource>,
+    #[serde(default)]
+    pub alignment: Option<Alignment>,
+}
+
+/// The daemon's own counters. Shown because they are measured and a monitor that
+/// hides half its measurements is reporting on a system it has edited.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct Counters {
+    #[serde(default)]
+    pub switches: u64,
+    #[serde(default)]
+    pub predict_hit_rate: f64,
+    #[serde(default)]
+    pub predict_tables: u64,
+    #[serde(default)]
+    pub coupling_density: f64,
+    #[serde(default)]
+    pub coupling_edges: u64,
+    #[serde(default)]
+    pub hot_mb: f64,
+    #[serde(default)]
+    pub cold_mb: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct Resource {
+    #[serde(default)]
+    pub units: f64,
+    #[serde(default)]
+    pub reachable: bool,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub latency_ns: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct Alignment {
+    #[serde(default)]
+    pub last_cell: String,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub gate: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct Reader {
     #[serde(default)]
     pub budget_ns: u64,
+    #[serde(default)]
+    pub cpu_ns: u64,
+    #[serde(default)]
+    pub latency_ns: u64,
+    #[serde(default)]
+    pub cutoff_ns: u64,
     #[serde(default)]
     pub fraction: f64,
     #[serde(default)]

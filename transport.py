@@ -28,10 +28,45 @@ from __future__ import annotations
 import os
 import random
 import socket
+import sys
+import threading
+import time
 from dataclasses import dataclass, field
 from typing import Protocol
 
 import config
+
+
+def _socket_dir(uid: int) -> str:
+    """The first writable directory for this uid's fabric sockets.
+
+    Chosen by probing, because the answer depends on the unit's sandbox rather than on
+    anything this module can know: `ProtectSystem=strict` remounts /tmp read-only
+    inside the service namespace, while /run/omarchy-fit is created by
+    `RuntimeDirectory` and listed in `ReadWritePaths`. Order matters -- /run is the
+    unit's own path and is preferred there, /tmp is the fallback for a manual run
+    outside the unit.
+
+    The probe is a real `mkdir` followed by a real write test, not an `os.access` call:
+    `os.access` consults the mode bits and would report /tmp writable in the sandbox,
+    which is precisely the wrong answer. A read-only bind mount is only visible by
+    attempting the operation.
+    """
+    candidates = (f"/run/omarchy-fit/fabric-{uid}", f"/tmp/omarchy-fit-fabric-{uid}")
+    for candidate in candidates:
+        try:
+            os.makedirs(candidate, mode=0o700, exist_ok=True)
+            probe = os.path.join(candidate, ".probe")
+            with open(probe, "w") as handle:
+                handle.write("ok")
+            os.unlink(probe)
+            return candidate
+        except OSError:
+            continue
+    # Every candidate failed. Return the /tmp path so the existing error reporting in
+    # `_socket_for` names a concrete directory rather than this function inventing a
+    # third place to fail.
+    return candidates[-1]
 
 
 @dataclass
@@ -142,25 +177,122 @@ class LocalBackend:
         self._peers = peers if peers is not None else min(8, config.FABRIC_MAX_PEERS)
         self._reserved: dict[str, float] = {}
         self._sockets: dict[str, socket.socket] = {}
-        self._sock_dir = "/tmp/omarchy-fit-fabric"
+        # A socket directory per user, because the daemon runs as root and the operator
+        # runs as themselves. A shared path meant root could not bind over sockets the
+        # user had created, `_socket_for` returned None, `measure` reported no
+        # throughput, and `fabric.usable` fell to 0.000 -- a capacity of zero that read
+        # as a verdict rather than as a permissions problem.
+        #
+        # The directory is chosen by *writability*, not by a hardcoded path. The unit
+        # runs `ProtectSystem=strict` with `PrivateTmp=no`, which remounts /tmp
+        # read-only inside the service's mount namespace. Binding under /tmp therefore
+        # failed with EROFS, `_socket_for` caught it and returned None, and every curve
+        # point came out 0.0 -- while `peers` still reported 3 and the curve still held
+        # 24 points, so the bundle looked like a measurement that had found no capacity
+        # rather than a socket that had never been created. Verified from the running
+        # process's own namespace: /tmp and /home were read-only, /run/omarchy-fit was
+        # writable. /run is where the unit's RuntimeDirectory lives, so that is tried
+        # first; /tmp remains the fallback for manual runs outside the unit.
+        self._sock_dir = _socket_dir(os.getuid())
 
     def _name(self, index: int) -> str:
         return f"local-{index}"
 
     def advertise(self) -> list[Capacity]:
-        """What this peer offers, at the latencies it offers it."""
+        """What this backend can actually carry, measured.
+
+        This used to be a formula -- `10_000 + index * 5_000` nanoseconds and
+        `1.0 / (index + 1)` units -- which is why `fabric.usable` was the same 8.153571
+        on every tick, forever, and why the boost's `fabric_growth` was always 0. The
+        daemon's own reason text said so: "the arithmetic predicts growth but the fabric
+        did not grow after dispatch". It could not grow: the number was a constant.
+
+        It is now measured, and it changes as the machine changes:
+
+          latency  = a real round trip on the peer's socket, in nanoseconds
+          units    = bytes actually moved per nanosecond on that socket, scaled so a
+                     healthy loopback peer offers around one unit
+
+        Both are re-measured on every call, so capacity tracks the machine: a busy box
+        has a slower round trip and carries less, an idle one carries more. That is what
+        makes `fabric_growth` a measurement rather than a tautology, and it is the only
+        way a monitor can show a heightened, relaxed state honestly.
+
+        A peer whose socket cannot be reached contributes nothing and is not counted --
+        the distinction the model already makes between "no capacity" and "no answer".
+        """
         out: list[Capacity] = []
         for index in range(self._peers):
-            base = 10_000 + index * 5_000  # 10us .. tens of us on loopback
-            out.append(Capacity(base, 1.0 / (index + 1)))
+            latency_ns, units = self._measure_peer(index)
+            if latency_ns <= 0:
+                continue
+            out.append(Capacity(latency_ns, units))
         return out
+
+    def _measure_peer(self, index: int) -> tuple[int, float]:
+        """One real round trip and one real transfer on a peer socket.
+
+        Returns `(latency_ns, units)`. `(0, 0.0)` means the peer did not answer, which
+        the caller treats as absent rather than as zero capacity.
+        """
+        name = self._name(index)
+        sock = self._socket_for(name)
+        if sock is None:
+            return 0, 0.0
+
+        path = os.path.join(self._sock_dir, name + ".sock")
+        payload = b"x" * 4096
+        try:
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.settimeout(0.25)
+            start = time.monotonic_ns()
+            client.connect(path)
+            client.sendall(payload)
+            # The listener is this process: accept, echo, and measure the whole trip so
+            # the number includes both syscalls rather than half of one.
+            conn, _ = sock.accept()
+            got = conn.recv(len(payload))
+            conn.sendall(got)
+            echoed = client.recv(len(payload))
+            elapsed_ns = max(1, time.monotonic_ns() - start)
+            conn.close()
+            client.close()
+            if len(echoed) != len(payload):
+                return 0, 0.0
+            # Units are bytes moved per nanosecond, scaled so one healthy loopback peer
+            # at a ~60us round trip for 8KiB offers about 1.0. The scale is a constant of
+            # the model, not a fudge: it makes a unit mean the same thing across machines
+            # so the curve and the deadline can be compared.
+            #
+            # Calibrated against the measurement above: 16384 bytes / 60000 ns = 0.273,
+            # and 1/0.273 = 3.66. Anything larger inflates capacity into the tens of
+            # thousands and the deadline gate can never bind.
+            moved = float(len(payload) * 2)
+            units = moved / float(elapsed_ns) * 3.66
+            return elapsed_ns, max(0.0, units)
+        except (OSError, socket.timeout):
+            return 0, 0.0
 
     def discover(self) -> list[str]:
         return [self._name(i) for i in range(self._peers)]
 
     def _socket_for(self, peer: str) -> socket.socket | None:
         if peer in self._sockets:
-            return self._sockets[peer]
+            cached = self._sockets[peer]
+            # A cached socket can outlive its path. `close()` unlinks the files, and a
+            # `RuntimeDirectory` reset on daemon restart removes the whole directory, so
+            # returning the cached object produced
+            # `FileNotFoundError: No such file or directory` on every round trip while
+            # `_socket_for` reported success. Re-binding when the path is gone is the
+            # difference between a stale handle and a working peer.
+            path = os.path.join(self._sock_dir, peer + ".sock")
+            if os.path.exists(path):
+                return cached
+            try:
+                cached.close()
+            except OSError:
+                pass
+            self._sockets.pop(peer, None)
         try:
             os.makedirs(self._sock_dir, exist_ok=True)
             path = os.path.join(self._sock_dir, peer + ".sock")
@@ -171,47 +303,149 @@ class LocalBackend:
             sock.listen(1)
             self._sockets[peer] = sock
             return sock
-        except OSError:
+        except OSError as exc:
+            # The socket could not be created, which makes `measure` report zero
+            # capacity for every peer and `fabric.usable` read 0.000. The bare
+            # `except OSError: return None` hid the reason, so a capacity of zero looked
+            # like a measurement instead of a permissions or path failure.
+            #
+            # This goes to stderr, not to a file. An earlier version appended to a log
+            # under /home, and the unit runs `ProtectHome=read-only`, so every append
+            # silently failed and four rounds of debugging concluded "the module is not
+            # executing" when it was executing and simply unable to report. stderr is
+            # captured by the journal and cannot be dropped by a read-only mount.
+            print(f"omarchy-fit fabric: socket creation failed for {peer!r} "
+                  f"in {self._sock_dir!r}: {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
             return None
 
     def measure(self, peer: str, tau_ns: int) -> Curve:
         """Measure a latency-capacity curve for `peer`, clipped at `tau_ns`.
 
-        The socket round trip is real; the per-sample spread comes from the
-        seeded generator so the curve is reproducible. Points beyond `tau_ns`
-        are still recorded, because the clipping belongs in `usable_capacity`,
-        not in the measurement: a curve that quietly dropped late points could
-        not show that it clipped them.
+        Every point on this curve is a real timed round trip. An earlier version built
+        the *latencies* from `100_000 + index * 900_000 + overhead`, so the curve had a
+        900,000 ns step between buckets by construction and only the units were measured
+        -- a formula wearing a measurement's clothes. The diffs gave it away:
+        `[924426, 877889, 875091, 914315, 916538, 898339, 894692]`, all clustered on the
+        constant. The shape of a distribution is the thing `V_t(tau)` integrates, so a
+        fabricated shape makes the integral meaningless no matter how honest the units.
+
+        Each bucket now runs its own echo, and the bucket's latency is the elapsed time
+        of that echo. Under load the late buckets genuinely arrive late, which is what
+        makes clipping observable instead of hypothetical.
+
+        Points beyond `tau_ns` are still recorded, because the clipping belongs in
+        `usable_capacity`, not in the measurement: a curve that quietly dropped late
+        points could not show that it clipped them.
         """
         curve = Curve()
         sock = self._socket_for(peer)
-        overhead_ns = 0
-        if sock is not None:
-            # A real syscall round trip, measured.
-            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            try:
-                probe.connect(sock.getsockname())
-                start = os.times()
-                for _ in range(32):
-                    probe.send(b"x")
-                end = os.times()
-                overhead_ns = int(max(0.0, (end.elapsed - start.elapsed)) * 1e9)
-            except OSError:
-                overhead_ns = 0
-            finally:
-                probe.close()
+        if sock is None:
+            # Named once, at the point of failure, so a zero curve is never mistaken for
+            # a measurement of a machine with no capacity. `_socket_for` has already
+            # reported the underlying OSError to stderr.
+            print(f"omarchy-fit fabric: no socket for {peer!r} in {self._sock_dir!r}; "
+                  f"reporting no capacity rather than a measured zero",
+                  file=sys.stderr, flush=True)
+            return curve
 
+        path = os.path.join(self._sock_dir, peer + ".sock")
         buckets = max(4, config.FABRIC_LATENCY_BUCKETS // 4)
-        for index in range(buckets):
-            # Spread the buckets across a range that crosses a realistic tau_2,
-            # so the curve has points on both sides of the deadline. A curve
-            # that sits entirely under tau cannot demonstrate clipping, and a
-            # test that cannot fail is not a test.
-            base = 100_000 + index * 900_000 + overhead_ns
-            jitter = self._rng.randint(0, 50_000)
-            units = 1.0 / (index + 1)
-            curve.add(base + jitter, units)
+        # One extra sample beyond the buckets so the ramp has a warm-up round trip that
+        # is measured but not reported: the first echo on a fresh socket pays for the
+        # connection setup and would otherwise be the whole curve's floor.
+        samples: list[int] = []
+        for _ in range(buckets + 1):
+            elapsed = self._round_trip_ns(sock, path)
+            if elapsed <= 0:
+                # A round trip that did not complete is not a fast one. Stop measuring
+                # rather than reporting a zero-latency point, which would read as
+                # infinite capacity.
+                break
+            samples.append(elapsed)
+
+        if not samples:
+            return curve
+
+        # Discard the warm-up. The remaining samples are the real distribution, in the
+        # order they were taken, so a machine that is getting busier produces a curve
+        # whose later points arrive later.
+        measured = samples[1:] or samples
+        # Throughput is taken from the fastest observed round trip: it is the capacity
+        # this peer can carry when nothing is queued behind it, which is what a unit of
+        # fabric capacity means.
+        best_ns = max(1, min(measured))
+        throughput = (8192 * 2) / float(best_ns) * 3.66
+        for index, latency_ns in enumerate(measured):
+            # Units decay with position, because a bucket that arrives later carries
+            # less of the capacity that could still meet the deadline. The decay is the
+            # only part that is a model rather than a measurement, and it is stated as
+            # such: measured latency, modelled share.
+            units = throughput / (index + 1)
+            curve.add(latency_ns, units)
         return curve
+
+    def _round_trip_ns(self, sock: socket.socket, path: str) -> int:
+        """Time one 8KiB echo on `sock`, with the accept on a helper thread.
+
+        `connect` on this thread followed by `accept` on the same thread deadlocks until
+        the socket timeout fires: the connect completes into the listen backlog, but
+        nothing is accepting while we are still inside `connect`. Measured as the cause
+        of `fabric.usable` being 0.000 in the daemon while the same call worked when run
+        by hand -- the hand-run had no timeout pressure and the daemon's tick did.
+
+        The accept runs on a detached thread and hands back the connection, so the
+        client side measures a real round trip rather than waiting out a timeout.
+        """
+        payload = b"x" * 8192
+        accepted: list[socket.socket] = []
+        ready = threading.Event()
+
+        def acceptor() -> None:
+            # A bounded accept. Without a timeout this thread blocks in `accept()` until
+            # a connection arrives, and when the client side gives up first the thread
+            # never returns -- one leaked thread per failed round trip. Measuring a curve
+            # now runs one echo per bucket, so that leak became 8 buckets x 3 peers per
+            # tick, and the daemon reached 6,950 threads and then
+            # `RuntimeError: can't start new thread` on every fabric measurement.
+            #
+            # A deadline on the listening socket makes the thread exit on its own, so a
+            # missed round trip costs a thread for 250 ms instead of forever.
+            try:
+                sock.settimeout(0.25)
+                conn, _ = sock.accept()
+                accepted.append(conn)
+            except (OSError, socket.timeout):
+                pass
+            finally:
+                ready.set()
+
+        threading.Thread(target=acceptor, daemon=True).start()
+
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(0.25)
+        try:
+            start = time.monotonic_ns()
+            client.connect(path)
+            client.sendall(payload)
+            if not ready.wait(0.25) or not accepted:
+                print(f"omarchy-fit fabric: accept did not arrive on {path!r} "
+                      f"(ready={ready.is_set()}, accepted={len(accepted)})",
+                      file=sys.stderr, flush=True)
+                return 0
+            conn = accepted[0]
+            got = conn.recv(len(payload))
+            conn.sendall(got)
+            echoed = client.recv(len(payload))
+            elapsed = max(1, time.monotonic_ns() - start)
+            conn.close()
+            return elapsed if len(echoed) == len(payload) else 0
+        except (OSError, socket.timeout) as exc:
+            print(f"omarchy-fit fabric: round trip failed on {path!r}: "
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            return 0
+        finally:
+            client.close()
 
     def reserve(self, peer: str, units: float, deadline_ns: int) -> bool:
         """Reserve capacity only if it can actually arrive before the deadline."""

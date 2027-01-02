@@ -1,0 +1,20 @@
+{
+  "name": "omarchy-fit",
+  "private": true,
+  "version": "0.21.0",
+  "description": "Task runner for the expensive builds. The daemon, the plugin and omafit2 are not Node packages; the package.json files here exist so Turborepo can cache the two artifacts that dominate a full-delta run.",
+  "workspaces": [
+    "bpf",
+    "omafit2"
+  ],
+  "scripts": {
+    "build": "echo 'use turbo run build; the work is in the bpf and omafit2 packages'",
+    "check": "python3 verify_full.py",
+    "full-delta": "python3 verify_full.py --build --run --json > full_delta_report.json && python3 verify_no_silent_defaults.py full_delta_report.json",
+    "readme-check": "python3 verify_full.py --check-readme"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0"
+  },
+  "packageManager": "npm@11.20.0"
+}

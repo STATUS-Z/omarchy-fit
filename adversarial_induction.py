@@ -168,7 +168,12 @@ def search(seconds: float = 1.0,
             run = deadline_workload.run(
                 runtime_ns=config.DEADLINE_RUNTIME_NS,
                 deadline_ns=profile.deadline_ns,
-                period_ns=config.DEADLINE_PERIOD_NS,
+                # The period cap, for the same reason `verify_behavior` uses it: a run's
+                # wall clock is `periods * period_ns`, and at the configured 1.5 s period
+                # twenty periods is thirty seconds of almost pure sleep. This call used
+                # the configured period directly, which is what made a full-delta run
+                # take fifteen minutes.
+                period_ns=config.NAS_PERIOD_CAP_NS,
                 periods=max(20, int(profile.seconds * 1000)),
                 work_ns=config.DEADLINE_WORK_NS,
             )

@@ -1,5 +1,176 @@
 # Changelog
 
+## 0.21.0 — the fabric was measuring a read-only directory
+
+The headline fix is not a feature. `fabric.usable` had been `0.0` on every tick for
+several sessions, with `transport_unreachable` set, and the measurement code was
+correct the whole time.
+
+### Fixed
+
+- **The fabric was measuring a directory it could not write.** `LocalBackend` binds its
+  sockets under `/tmp/omarchy-fit-fabric-{uid}`, and the unit runs
+  `ProtectSystem=strict` with `PrivateTmp=no`, which remounts `/tmp` read-only inside
+  the service namespace. `bind()` raised `EROFS`, `_socket_for` caught it and returned
+  `None`, and `measure()` honestly reported zero capacity for every bucket — while
+  still publishing `peers: 3` and 24 curve points, so the bundle looked like a
+  measurement of a machine with no capacity rather than a socket that was never
+  created. Verified from the running process's own namespace: `/tmp` READ-ONLY,
+  `/home` READ-ONLY, `/run/omarchy-fit` WRITABLE. The socket directory is now resolved
+  by probing for a writable location, `/run/omarchy-fit` first.
+- **The instrumentation could not report.** It appended to a log under `/home`, also
+  read-only under `ProtectHome=read-only`, so the live daemon could never write there.
+  Four rounds of debugging concluded "the module is not executing" when it was
+  executing and unable to say so. It writes to stderr now, which the journal captures
+  and a read-only mount cannot drop.
+- **The curve's latencies were a formula.** `measure()` emitted
+  `100_000 + index * 900_000 + overhead`, so the step between buckets was 900,000 ns by
+  construction. Only the units were measured. Each bucket now runs its own timed echo,
+  and the diffs are the machine's rather than a constant's.
+- **Clipping never fired.** The configured deadline is 1500 ms and loopback delivers in
+  single-digit milliseconds, so `usable` equalled the sum of *every* unit and invariant
+  I6 had never run once. The bundle now publishes `fabric.total`, `fabric.clipped`, and
+  a `fabric.derived_tau_ns` taken at a stated percentile of the measured latencies, so
+  "the bound bit" and "the bound was irrelevant" are distinguishable.
+- **The policy path was dead code.** Nothing ever called `NPCMap.spawn`, so the map held
+  no records, `_tick_npc` returned early, and `apply_all_weighted` never executed in the
+  live daemon. An NPC is now spawned per tracked class and retired when its class goes
+  away. First live run: `npc.resident: 1`.
+- **A single class could not discriminate.** The polytope normalises to the largest
+  demand, so with one class the weight was always 10000 — a constant that arbitrates
+  nothing. A lone class now sits at the midpoint of the range (5050), and the policy is
+  derived from the class's own measured mix rather than left at the default.
+- **Conservation was comparing an offer against a capacity.** `resource.units` is what a
+  provider *offers* (a standing 4.0), not work the transport completed, so `work_out`
+  was a constant 4.0 no matter what the siphon did. Refusals also recorded the requested
+  batch size as if it had moved. Both are fixed: `work_out` counts only what the siphon
+  carried, a refusal records `units: 0` with `requested_units` beside it, and the
+  siphon reads the same capacity figure the bundle publishes, so `work_out <=
+  capacity_in` holds by construction rather than by coincidence.
+- **`apply.sh` did not install `contract.json`**, so every consumer silently fell back
+  to its compiled defaults — the drift the contract exists to prevent.
+
+### Added
+
+- **The bar plugin shows the calm claim.** `policy.weights` and `policy.arbitration`
+  were in the bundle and reached neither the bar nor the tooltip.
+- **omafit2 separates the startup experiment from the live reading.** The arbitration
+  figure is a one-shot bounded experiment, deliberately not run per tick — a monitor
+  that manufactures contention while measuring the machine would be measuring itself.
+  It is labelled `arbitration (startup)`, and a new `policy (live)` row shows the weight
+  the kernel actually holds plus the resident NPC count.
+
+### Removed
+
+- Four zero-byte files tracked at the repository root: `1667`, `3333`, `10000`, `cgroup`.
+  They were named after cgroup weight values and were artifacts of a shell redirect.
+
+## 0.20.0 — omafit 2.0, and the chain that was starved
+
+omafit 2.0 is btop++ with the execution plane added. The from-scratch ratatui UI
+stays as the fallback.
+
+### Added
+
+- **`omafit2/`** — btop++ 1.4.8 (Apache-2.0, commit `90b0b43`) with two new files.
+  `omafit_bundle.cpp` reads the bundle without a JSON dependency, and every accessor
+  returns `std::optional` so an absent measurement cannot be mistaken for a zero.
+  `omafit_fabric.cpp` draws the execution-plane box in btop++'s own conventions:
+  reader budget with a meter, siphon units, boost rate, deadline tasks and misses,
+  self-overhead against its bound, and the reason for whatever is not right.
+- **The box is shown by default.** A build that ships it switched off looks identical
+  to btop++ and the difference would have to be found in a menu.
+
+### Fixed
+
+- **The siphon compared units to nanoseconds.** `send()` checked
+  `capacity_before + units > budget_ns`, so nine units passed a check written for
+  nanoseconds and transport could outrun the fabric indefinitely. It now compares
+  units against usable capacity and moves the part that fits rather than refusing the
+  whole tick — refusing everything starved the chain, because the deadline layer
+  always has nine tasks and this fabric never has nine units of capacity.
+- **Capacity read as 0.00 from three wrong sources.** `usable_capacity()` was called
+  with no argument; a bare `capacity` attribute was tried, which does not exist; and
+  `usable_capacity` was looked up on `LocalBackend`, which has no such method. The
+  real API is `advertise()`. A capacity of zero reads as a verdict, not an absence.
+- **Conservation compared the wrong quantities.** `sent_units` is cumulative since
+  daemon start and `deadline.tasks` is work *waiting*, not work done. It now counts
+  units the transport actually carried this tick: 4.0 ≤ 8.15.
+- **`delta.deadline` was never assigned**, so `deadline.tasks` was always 0 and the
+  siphon reported "no critical work" forever. `_last_deadlines` was read through
+  `getattr(..., None)` and never written.
+- **The siphon compared a duration to an absolute monotonic clock**, so every send
+  refused with "deadline already passed".
+- **`DEADLINE_NS` was 2 ms against a 1 Hz tick**, so a deadline set this tick had
+  always expired before the siphon looked.
+- **The reader's intake cap closed its own window**, so the rate-scaled budget shrank
+  with it and the reader was compared against 20 ms while spending 134 ms. The cap now
+  stops parsing and lets the wall clock close the window.
+- **Debug instrumentation was shipping**: `_dbg` opened, serialized, appended and
+  closed a 590 MB log every 500 trace lines.
+- **The reader paid to drain a backlog it never parsed.** Sleeping accumulated events
+  the next window read and discarded. Reader fell from 120–152% of its bound to
+  26–62%.
+
+### Removed
+
+- The Qt app, and the tick fallback in `reader_budget.py` / `self_overhead.py`.
+
+## 0.19.0 — the proof-bearing gate
+
+The reader's budget was nanosecond-native only when `schedstat` was readable, and
+the gate rows reported measurements without saying which formula they implemented
+or whether it was proved. Both are fixed.
+
+### Removed
+
+- **The tick fallback.** `reader_budget.py` no longer reads
+  `/proc/self/task/<tid>/stat` fields 14 and 15, and `_TICKS_PER_S` /
+  `_read_proc_stat()` are gone. Those fields are in `USER_HZ` ticks, so at 100 Hz
+  every reading was rounded to 10 ms — 10% of a 100 ms budget. The source order is
+  now `schedstat` ns, then `CLOCK_THREAD_CPUTIME_ID` ns for the calling thread, then
+  a refusal with a reason. `ThreadSample.source` is only `schedstat` or
+  `thread_clock`.
+- **The tick numerator in `self_overhead.py`.** The daemon's CPU is now a nanosecond
+  sum over `/proc/self/task/*/schedstat`. The `/proc/stat` denominator stays
+  tick-sourced, because it is a denominator: a tick there scales both sides of a
+  long interval rather than quantizing the measured quantity.
+- **`ticks` as a displayed budget unit.** The plugin hover and the omafit header
+  show `cpu_ns` against `budget_ns`, or `unmeasured` with the reason.
+
+### Added
+
+- **`proofs.py`** — the single source of the `proof` field. F-046, F-049, F-050,
+  F-052, F-053, F-094, F-095, F-097 and F-100 are `proof missing` in
+  `darkfini-math`, so their rows are evidence 3 and say so. F-identity is proved by
+  `spec/identity.lean` and reaches evidence 4.
+- **Gate rows carry `(id, formula, value, evidence, proof, reason)`.** The emitter
+  rejects a row with neither a value nor a reason, because a silent row reads as a
+  pass.
+- **`life.py`** — `dead(B)` / `alive(S)` from a measured boundary and activity.
+  `dead` on an idle machine is a result, not a failure.
+- **`alignment_tensor.py`** — `Cell(x . y) = T_align(Cell(x), Cell(y))` over 81
+  pairs, monotone, with a planted `LG . CE -> LG` refused.
+- **`conservation.py`** — `work_out <= capacity_in` and `source(S) = 0`, refused
+  when either term is unmeasured.
+- **`witness.py`** — `Discovery = mu X. X | Enum | LeanProve | Witness`. Promotion
+  requires replay; the proof decides the evidence level. `lean_prove` returns a
+  proof obligation or `not_run`, never a fabricated theorem name.
+- **`formula_bindings.py`** — `ADOPTIONS`, checked in both directions so a cited
+  formula bound by nothing fails, and a renamed function fails as drift.
+- **`bottom.py`** — one `⊥` sentinel. Six modules each declared their own, so
+  `x is BOTTOM` was False across module boundaries and every proof check read an
+  unproved formula as proved.
+
+### Fixed
+
+- **The daemon crash-looped for 17 hours after a reboot.**
+  `ReadWritePaths=/run/omarchy-fit` named a tmpfs path that nothing created on boot,
+  so systemd failed the unit with `226/NAMESPACE` and reported
+  `activating (auto-restart)` forever. The bundle went stale while the service
+  looked healthy. The unit now declares `RuntimeDirectory=omarchy-fit`, and
+  `apply.sh` creates the path on every install.
+
 ## 0.18.0 — terminal omafit
 
 **omafit** is no longer a Qt window. It is a ratatui TUI: alternate screen, raw

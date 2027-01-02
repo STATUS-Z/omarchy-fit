@@ -369,3 +369,223 @@ C_{\mathrm{cpu}}(a)\le H_{\mathrm{reader}}
 \;\land\;
 \mathrm{Cell}(\mathrm{reader})\in\{\mathrm{LG},\mathrm{LN}\}.
 \end{aligned}
+
+\section*{The proof-bearing gate and the derived operators}
+
+\subsection*{The CPU source, and what it may not be}
+
+\begin{aligned}
+C_{\mathrm{cpu}}(a)
+&=
+\begin{cases}
+\mathrm{schedstat.runtime\_ns}(a), & \text{if readable},\\
+\mathrm{CLOCK\_THREAD\_CPUTIME\_ID}, & \text{if } tid=\mathrm{current\_tid},\\
+\bot\ \text{with reason}, & \text{otherwise}.
+\end{cases}
+\end{aligned}
+
+There is no third source. A budget expressed in nanoseconds cannot be checked
+against a counter whose resolution is a clock tick: at
+$H_{\mathrm{reader}}=100\,\mathrm{ms}$ on a $100\,\mathrm{Hz}$ kernel, one tick
+is $10\%$ of the bound, and the row would report a precision it does not have.
+The same rule governs the daemon's own overhead:
+
+\begin{aligned}
+\mathrm{daemon\_ns}
+&=
+\sum_{tid\in\mathrm{/proc/self/task}}
+\mathrm{schedstat.runtime\_ns}(tid).
+\end{aligned}
+
+The denominator of that ratio may remain tick-sourced, because it is a
+denominator: a tick there scales both sides of a long interval rather than
+quantizing the quantity the bound is compared against.
+
+\subsection*{A gate row carries its formula and its proof}
+
+\begin{aligned}
+r
+&=
+(\mathrm{id},\;\mathrm{formula},\;\mathrm{value},\;
+\mathrm{evidence},\;\mathrm{proof},\;\mathrm{reason}),\\
+E(c)=4
+&\;\Longleftrightarrow\;
+R(\pi_c)=1
+\;\land\;
+r.v\neq\bot
+\;\land\;
+r.\mathrm{proof}\neq\bot.
+\end{aligned}
+
+\begin{aligned}
+\mathrm{evidence}
+&=
+\begin{cases}
+4, & r.v\neq\bot\land r.\mathrm{proof}\neq\bot,\\
+3, & r.v\neq\bot\land r.\mathrm{proof}=\bot,\\
+0, & r.v=\bot\land r.\mathrm{reason}\neq\bot.
+\end{cases}
+\end{aligned}
+
+A row with neither a value nor a reason is a harness defect, not a pass, and the
+emitter rejects it. F-046, F-049, F-050, F-052 and F-053 are \texttt{proof
+missing} in \texttt{darkfini-math}, so the rows that bind them are evidence level
+3 and say so. F-identity is proved by \texttt{spec/identity.lean} and reaches
+level 4.
+
+\subsection*{Life: a boundary and an activity}
+
+\begin{aligned}
+\mathrm{dead}(\mathcal{B})
+&\;\Longleftrightarrow\;
+\partial S=\emptyset
+\;\land\;
+\mathrm{activity}(\mathcal{B})=0,\\
+\mathrm{alive}(S)
+&\;\Longleftrightarrow\;
+\neg\,\mathrm{dead}(\mathcal{B}).
+\end{aligned}
+
+\begin{aligned}
+\mathrm{activity}(\mathcal{B})
+&=
+\mathbf{1}\!\left[
+\mathrm{control\_writes}>0
+\;\lor\;
+\mathrm{reader.processed}>0
+\;\lor\;
+\mathrm{boost.fired}=1
+\right],\\
+\partial S
+&=
+\mathbf{1}\!\left[
+\mathrm{fabric.peers}>0
+\;\lor\;
+\mathrm{fabric.reachable}=1
+\;\lor\;
+\mathrm{resource.units}>0
+\right].
+\end{aligned}
+
+\texttt{dead} on an idle machine is a result, not a failure. An unreadable bundle
+is a refusal: an absent measurement is not a measurement of absence.
+
+\subsection*{The alignment tensor}
+
+\begin{aligned}
+L(x\circ y)
+&=
+\min\bigl(L(x),L(y)\bigr),\\
+V(x\circ y)
+&=
+\operatorname{sign}\bigl(V(x)+V(y)\bigr),\\
+\mathrm{Cell}(x)
+&=
+\bigl(L(x),V(x)\bigr),\\
+\mathcal{T}_{\mathrm{align}}
+&:\mathcal{A}_{I_1}\times\mathcal{A}_{I_2}
+\to\mathcal{A}_{I_1\circ I_2}.
+\end{aligned}
+
+Lawfulness is a meet and valence is a sum. The algebra is closed:
+$CE\circ CE=CE$, because composing two hostile writes is still hostile, and a
+tensor that \emph{fixed} that would be laundering. The property the gate checks is
+therefore monotonicity, not the absence of $CE$:
+
+\begin{aligned}
+\mathrm{Gate}_{\mathrm{tensor}}
+&=1
+\;\Longleftrightarrow\;
+\forall x,y:
+\mathrm{Cell}(x\circ y)
+=
+\mathcal{T}_{\mathrm{align}}
+\bigl(\mathrm{Cell}(x),\mathrm{Cell}(y)\bigr)\\
+&\land\;
+\neg\,\exists x,y:\;
+\mathrm{Cell}(x\circ y)
+\succ
+\mathrm{Cell}(x)
+\;\lor\;
+\mathrm{Cell}(x\circ y)
+\succ
+\mathrm{Cell}(y).
+\end{aligned}
+
+A tensor returning $LG$ for $LG\circ CE$ would claim a hostile write improved the
+result, and that specific case is planted and refused rather than assumed absent.
+
+\subsection*{Conservation}
+
+\begin{aligned}
+\mathrm{work\_out}
+&\le
+\mathrm{capacity\_in},\\
+\mathrm{source}(S)
+&=
+0.
+\end{aligned}
+
+\texttt{work\_out} is the completed-unit count in the bundle;
+\texttt{capacity\_in} is \texttt{fabric.usable\_capacity}$(\tau_2)$. Neither is
+inferred from the other, and the inequality is not claimed when either is
+unmeasured. \texttt{source}$(S)=0$ is asserted twice: a source scan showing no
+local generator module is declared, and the measurement that capacity came from
+the fabric curve.
+
+\subsection*{Discovery is a fixed point, and promotion needs a witness}
+
+\begin{aligned}
+\mathrm{Discovery}
+&=
+\mu X.\,X\cup\mathrm{Enum}\cup\mathrm{LeanProve}\cup\mathrm{Witness},\\
+\mathrm{Next}
+&=
+\mathrm{Select}\bigl(\mathrm{Discovery}\setminus X\bigr),\\
+\mathrm{promote}(c)
+&\;\Longleftrightarrow\;
+R(\pi_c)=1
+\;\land\;
+\mathrm{Witness}(c)\neq\bot.
+\end{aligned}
+
+\begin{aligned}
+\mathrm{Witness}
+&=
+(\mathrm{left},\;\mathrm{right},\;\mathrm{correlation},\;
+\mathrm{samples},\;\mathrm{replay\_ok},\;\mathrm{lean\_proof}).
+\end{aligned}
+
+Replay is required for promotion; a proof is not, because a relation can be real
+and unproved. The proof decides the evidence level. \texttt{lean\_prove} returns a
+proof obligation or \texttt{not\_run} with a reason, and never a fabricated
+theorem name.
+
+\subsection*{Adoption is a row, not a claim}
+
+\begin{aligned}
+\mathrm{ADOPTIONS}
+&=
+\{
+\mathrm{F\text{-}046}:\mathrm{reader\_fitness.throughput\_bound},\\
+&\quad
+\mathrm{F\text{-}049}:\mathrm{reader\_fitness.loss\_of},\\
+&\quad
+\mathrm{F\text{-}050}:\mathrm{reader\_fitness.retry\_of},\\
+&\quad
+\mathrm{F\text{-}052}:\mathrm{reader\_fitness.fitness},\\
+&\quad
+\mathrm{F\text{-}053}:\mathrm{reader\_fitness.select}\}.
+\end{aligned}
+
+\begin{aligned}
+\mathrm{adopt\_one}(S,c)
+=
+\text{add row }r=(c,v,e)\text{ to }H.
+\end{aligned}
+
+A formula is adopted when a module binds it to executable code and a row exercises
+that binding. Documentation is not adoption: prose cannot fail, so prose cannot
+demonstrate anything. The gate checks the map in both directions, so a formula
+cited by a row and bound by nothing fails, and a binding whose function was renamed
+fails as drift.

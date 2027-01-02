@@ -26,9 +26,20 @@ for f in "$ROOT"/verify*.py; do
 done
 
 install -d "$LIB" "$STATE" /etc/omarchy-fit
+# /run is tmpfs, so this must be created on every install rather than once. The unit
+# also declares RuntimeDirectory= for the boot case; this covers the case where the
+# unit is started before systemd has rebuilt its runtime directory.
+install -d /run/omarchy-fit
 for m in $MODULES; do
   install -m 0644 "$ROOT/$m" "$LIB/$m"
 done
+# The reading contract. The daemon publishes it beside the bundle from this source, so
+# without it every consumer silently falls back to its compiled defaults -- which is the
+# exact drift the contract exists to end. Not installing it made that fallback the
+# normal case rather than the exceptional one.
+if [ -f "$ROOT/contract.json" ]; then
+  install -m 0644 "$ROOT/contract.json" "$LIB/contract.json"
+fi
 install -m 0644 "$ROOT/systemd/omarchy-fit.service" /etc/systemd/system/omarchy-fit.service
 install -m 0644 "$ROOT/systemd/omarchy-fit-induction.service" /etc/systemd/system/omarchy-fit-induction.service
 
@@ -128,6 +139,24 @@ fi
 
 systemctl daemon-reload
 systemctl enable --now omarchy-fit.service
+
+# Build the BPF objects if they are not already present. `apply.sh` used to only
+# *install* `bpf/npc.o`, never build it, so a fresh clone -- or a CI runner, where the
+# object is gitignored -- installed a daemon with no NPC observation and printed
+# "note: bpf/npc.o not built" as though that were a normal state. The whole policy path
+# depends on this object, so building it at install time when the toolchain is present
+# is what makes a fresh install actually work.
+#
+# A missing toolchain is still not an install failure: the daemon falls back to the
+# portable backend and the gate reports which loader it used.
+if [ ! -f "$ROOT/bpf/npc.o" ] && [ -x "$ROOT/bpf/build.sh" ]; then
+  if command -v clang >/dev/null 2>&1 && command -v pahole >/dev/null 2>&1; then
+    echo "building the BPF objects"
+    ( cd "$ROOT/bpf" && ./build.sh ) || echo "note: bpf/build.sh failed; the gate will name why"
+  else
+    echo "note: clang or pahole missing; cannot build the BPF objects"
+  fi
+fi
 
 if python3 "$LIB/verify.py" --quiet; then
   if [ -f "$ROOT/bpf/npc.o" ]; then
@@ -230,6 +259,56 @@ DESKTOP
   echo "installed omafit TUI (ratatui) to $omafit_prefix/bin/omafit"
 else
   echo "note: omafit not built (need cargo); the bar plugin still watches bundle.json"
+fi
+
+# ---- omafit 2.0 -----------------------------------------------------------
+#
+# The successor UI: btop++ with the execution plane added. Installed as a separate
+# binary so the ratatui fallback above stays available -- `omafit2` is the one to
+# run, `omafit` is the one that still works if this fails to build or to start.
+if [ -f "$ROOT/omafit2/CMakeLists.txt" ] && command -v cmake >/dev/null 2>&1; then
+  # The destination directory is created here rather than assumed. The ratatui branch
+  # above creates it, but only inside its own `if` -- and on a machine with no cargo that
+  # branch never runs, so `install` failed with
+  #   install: invalid target '/home/runner/.local/bin/omafit2': No such file or directory
+  # and aborted the rest of apply.sh. That is why CI's daemon came up without the BPF
+  # objects and reported a zero-zero conservation.
+  install -d "$omafit_prefix/bin" "$omafit_prefix/share/applications"
+  if [ ! -d "$ROOT/omafit2/build" ]; then
+    ( cd "$ROOT/omafit2" && cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF >/dev/null )
+  fi
+  ( cd "$ROOT/omafit2" && cmake --build build -j"$(nproc 2>/dev/null || echo 2)" >/dev/null )
+  install -m 0755 "$ROOT/omafit2/build/btop" "$omafit_prefix/bin/omafit2"
+  if [ "$(id -u)" -eq 0 ] && [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+    chown "$USER_NAME:" "$omafit_prefix/bin/omafit2"
+  fi
+
+  # omafit2 needs its own desktop entry, with its own app-id. Without one,
+  # `omarchy-launch-or-focus-tui omafit2` finds no window to focus and falls through
+  # to the only entry that exists -- `omafit.desktop`, whose Exec is the ratatui
+  # fallback -- so clicking the bar cat opened the old UI no matter which binary was
+  # installed. The app-id here must match the one the launcher derives from the
+  # command name, or a second click opens a second window instead of focusing the
+  # first.
+  install -d "$omafit_prefix/share/applications"
+  cat > "$omafit_prefix/share/applications/omafit2.desktop" <<DESKTOP2
+[Desktop Entry]
+Type=Application
+Name=Omarchy Fit
+Comment=The execution plane: btop++ with the omarchy-fit bundle
+Exec=omafit2
+Icon=utilities-system-monitor
+Terminal=true
+Categories=System;Monitor;
+Keywords=omarchy;fit;monitor;btop;
+StartupWMClass=org.omarchy.omafit2
+DESKTOP2
+  if [ "$(id -u)" -eq 0 ] && [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+    chown "$USER_NAME:" "$omafit_prefix/share/applications/omafit2.desktop"
+  fi
+  echo "installed omafit2 (btop++ + execution plane) to $omafit_prefix/bin/omafit2"
+else
+  echo "note: omafit2 not built (need cmake and a C++23 compiler); omafit remains the UI"
 fi
 
 # Record the kernel the BPF objects were built against, so a later skew is

@@ -17,11 +17,14 @@ model file; the daemon does not invent numbers for it.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
 import subprocess
+import sys
 import time
+import uuid
 
 import bundle
 import cgraph
@@ -40,6 +43,13 @@ class Fit:
     # attribute so the static `foreground_pid()` can share it without an instance.
     _focus_cache: dict = {}
 
+    # This process's identity, recorded once and written into every bundle. A random
+    # token as well as the start time, so a reused pid after a restart cannot be mistaken
+    # for the same writer -- which is exactly the confusion that made a stale bundle and
+    # a live daemon look identical.
+    _started_at: str = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    _instance: str = uuid.uuid4().hex[:12]
+
     def __init__(self):
         self.graph = cgraph.Coupling()
         self.space = taxonomy.DesignSpace()
@@ -51,6 +61,18 @@ class Fit:
         # producers is recorded in the delta rather than crashing the daemon.
         self.plane = execution.ExecutionPlane()
         self.plane.start()
+        # Prove the weight arbitrates, once, at startup. Deliberately here and not in
+        # `tick()`: the experiment pins two busy loops to one core to create contention,
+        # and a monitor that manufactures contention while measuring the machine would
+        # be measuring itself. One bounded run at startup is enough to answer "does
+        # `cpu.weight` do anything on this kernel", and the answer -- including "no" --
+        # is carried in the bundle from then on.
+        try:
+            self.plane.run_arbitration(seconds=3.0)
+        except Exception as exc:  # noqa: BLE001
+            # A failed experiment must not stop the daemon. The bundle reports the
+            # absence through `policy.arbitration`, which is null.
+            self.arbitration_error = f"{type(exc).__name__}: {exc}"
         self.delta = None
         self.last_save_error = None
         self.mixes = {}            # pid -> sigs.Mix
@@ -232,9 +254,21 @@ class Fit:
     def foreground_pid():
         """The focused window's pid, cached across ticks that do not change focus.
 
-        Forking `hyprctl activewindow -j` costs **87.6 ms** measured — a fork, an
-        exec, a compositor round trip, and JSON parsing. At 1 Hz that is 8.8% of a
-        core for a value that changes only when the user switches windows.
+        An explicit override wins when `OMARCHY_FIT_FOREGROUND_PID` is set. Without it
+        a headless machine -- a CI runner, a server, a freshly booted box with no
+        compositor -- has no focused window, so no deadline is configured, so the siphon
+        has nothing to move and `conservation` can never be measured. That is not a
+        defect in the fit; it is the fit honestly reporting that it has no foreground
+        workload to fit.
+
+        The override makes that state testable: point it at a real process and the whole
+        chain runs -- deadline, siphon, fabric growth, conservation -- against work that
+        genuinely exists. It is deliberately an environment variable rather than a
+        config file, because it describes the running environment rather than a
+        preference, and a stale value in a config file would silently misclassify the
+        machine.
+
+        A pid that no longer exists is reported as no foreground rather than reused.
 
         The cache is keyed on the focused window's **address**, which the query
         already returns, so a hit costs one `hyprctl` call and no JSON work beyond
@@ -253,6 +287,34 @@ class Fit:
         is no longer focused, which is the same silent-blindness failure as a stale
         compositor signature.
         """
+        # The explicit override, checked before any compositor work. A pid that has
+        # exited is reported as no foreground rather than returned as a stale identity.
+        override = os.environ.get("OMARCHY_FIT_FOREGROUND_PID", "").strip()
+        if override:
+            try:
+                candidate = int(override)
+            except ValueError:
+                print(f"omarchy-fit: foreground override {override!r} is not an int",
+                      file=sys.stderr, flush=True)
+                return None
+            # Liveness is checked by looking for the process, not by signalling it.
+            #
+            # `os.kill(pid, 0)` is the usual idiom and it is wrong here: the unit runs
+            # with `NoNewPrivileges=yes` and a bounded capability set, so root cannot
+            # signal a process in another cgroup and the call raises EPERM. That was
+            # indistinguishable from "the process is gone" and silently disabled the
+            # override -- the daemon logged
+            # "foreground override pid N is not alive: PermissionError: Operation not
+            # permitted" once the failure started naming itself.
+            #
+            # `/proc/<pid>` is readable across the boundary and answers the actual
+            # question: does this pid exist?
+            if not os.path.isdir(f"/proc/{candidate}"):
+                print(f"omarchy-fit: foreground override pid {candidate} does not exist",
+                      file=sys.stderr, flush=True)
+                return None
+            return candidate
+
         cache = Fit._focus_cache
 
         raw = Fit._hyprctl_activewindow()
@@ -408,6 +470,20 @@ class Fit:
         return True
 
     def setup(self):
+        # Announce the foreground override at startup, or its absence. The override was
+        # demonstrably present in this process's environment and the bundle still
+        # reported no deadline, so the question is not whether systemd passed it but
+        # whether this process can act on it. One line at startup answers that without
+        # another round of inference.
+        override = os.environ.get("OMARCHY_FIT_FOREGROUND_PID", "").strip()
+        if override:
+            exists = os.path.isdir(f"/proc/{override}")
+            print(f"omarchy-fit: foreground override {override!r} "
+                  f"(proc exists: {exists})", file=sys.stderr, flush=True)
+        else:
+            print("omarchy-fit: no foreground override; using the compositor",
+                  file=sys.stderr, flush=True)
+
         try:
             os.makedirs(config.STATE, exist_ok=True)
         except OSError:
@@ -468,6 +544,15 @@ class Fit:
         deadlines = {}
         if self.foreground:
             deadlines[self.foreground] = config.DEADLINE_NS
+
+        # Name what was actually assembled, while an override is configured. The daemon
+        # logs `foreground_pid() -> 5754 (override '5754')` every tick and the plane
+        # still reported "received 0 deadline(s)", so the loss is between this line and
+        # the plane. Printing both ends turns that from an inference into a fact.
+        if os.environ.get("OMARCHY_FIT_FOREGROUND_PID"):
+            print(f"omarchy-fit: tick_plane assembling {len(deadlines)} deadline(s) "
+                  f"from self.foreground={self.foreground!r}",
+                  file=sys.stderr, flush=True)
         try:
             self.delta = self.plane.tick(
                 weights, self.cgroup_of, deadlines, self.graph
@@ -495,6 +580,16 @@ class Fit:
         pid = self.foreground_pid()
         self.foreground = pid
         name = self.proc_name(pid) if pid else None
+
+        # Announce the foreground resolution while an override is configured. Five CI
+        # runs reported "received 0 deadline(s)" while the environment held a valid pid
+        # and /proc showed it alive, and every investigation could only infer which layer
+        # was dropping it. One line per tick, only when an override is set, makes the
+        # answer a fact instead of an inference -- and it is silent on a normal desktop.
+        if os.environ.get("OMARCHY_FIT_FOREGROUND_PID"):
+            print(f"omarchy-fit: foreground_pid() -> {pid!r} "
+                  f"(override {os.environ['OMARCHY_FIT_FOREGROUND_PID']!r})",
+                  file=sys.stderr, flush=True)
 
         # The execution plane does not depend on a focused window. Running it
         # before the early return is what makes bundle.json a full-delta document
@@ -609,8 +704,17 @@ class Fit:
 
         self.trace.narrow(wanted)
 
-    @staticmethod
-    def _compositor_pids():
+    # Compositor pids change only when the compositor or quickshell restarts, but
+    # the scan below walks all of /proc and opens two files per matching process.
+    # Measured with py-spy on the live daemon: 10.9% of all samples, split across
+    # two entries, which is what a repeated filesystem walk on a hot path looks
+    # like. A short TTL keeps a restart visible within one window without paying
+    # for the walk on every tick.
+    _COMPOSITOR_TTL_NS = 2_000_000_000
+    _compositor_cache: tuple[int, frozenset[int]] | None = None
+
+    @classmethod
+    def _compositor_pids(cls) -> set[int]:
         """The compositor, its render threads, and quickshell — all kept out.
 
         Read from the process table rather than configured: pids change on every
@@ -625,7 +729,25 @@ class Fit:
         the filter, versus 15% without.
 
         `set_event_pid` accepts both pids and tids, so both are collected here.
+
+        The result is cached for `_COMPOSITOR_TTL_NS`. Profiling the live daemon put
+        this function at 10.9% of samples because it walked the whole process table
+        on every tick; the set only changes when a compositor restarts, so the walk
+        is worth doing once per window rather than once per tick.
         """
+        import time as _time
+
+        cached = cls._compositor_cache
+        if cached is not None and _time.monotonic_ns() - cached[0] < cls._COMPOSITOR_TTL_NS:
+            return set(cached[1])
+
+        found = cls._scan_compositor_pids()
+        cls._compositor_cache = (_time.monotonic_ns(), frozenset(found))
+        return found
+
+    @staticmethod
+    def _scan_compositor_pids() -> set[int]:
+        """The uncached /proc walk. See `_compositor_pids` for what it looks for."""
         import os as _os
 
         # A process whose job is to repaint the screen switches whether or not the
@@ -749,6 +871,11 @@ class Fit:
                 bundle.Bundle(
                     updated=model["updated"],
                     ticks=model["ticks"],
+                    # Which process wrote this. See `Bundle.pid` for why: without it a
+                    # stale file and a live daemon are indistinguishable.
+                    pid=os.getpid(),
+                    started_at=Fit._started_at,
+                    instance=Fit._instance,
                     foreground=model["foreground"],
                     foreground_class=model["foreground_class"],
                     k_pi=model["k_pi"],
@@ -822,6 +949,10 @@ class Fit:
                             reason="no tick has run; the siphon sends per tick",
                         )
                     ),
+                    # What the kernel holds for `cpu.weight`, and the arbitration
+                    # experiment if it has been run. Empty is honest: it means no tick
+                    # has applied policy yet, not that the weight does nothing.
+                    policy=dict(self.delta.policy) if self.delta else {},
                 ),
                 config.BUNDLE,
                 config.MODEL,

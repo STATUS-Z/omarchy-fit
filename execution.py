@@ -74,6 +74,10 @@ class BundleDelta:
     reader: bundle.ReaderState = field(default_factory=bundle.ReaderState)
     siphon: bundle.SiphonState = field(default_factory=bundle.SiphonState)
 
+    # What the kernel actually holds for `cpu.weight` after policy wrote it, plus the
+    # bounded arbitration experiment. See `bundle.Bundle.policy`.
+    policy: dict = field(default_factory=dict)
+
     # Why a producer was skipped, keyed by field name. An empty dict means every
     # producer ran. This is what makes "no silent defaults" checkable.
     reasons: dict[str, str] = field(default_factory=dict)
@@ -135,6 +139,13 @@ class ExecutionPlane:
         self._transport = None
         self._provider = None
         self._started = False
+        # The last arbitration experiment, or None until it has been run. Populated by
+        # `run_arbitration()`; a tick must never launch it, because it deliberately
+        # creates contention and a monitor that fights its own subject is not a monitor.
+        self._arbitration: dict | None = None
+        # What `_tick_fabric` last measured as usable, so the siphon reads the same
+        # figure the bundle publishes rather than recomputing a second, different one.
+        self._fabric_usable: float = 0.0
 
     # ---- startup ---------------------------------------------------------
 
@@ -287,15 +298,37 @@ class ExecutionPlane:
                     return len(getattr(self._plane, "_transport_peers", ()) or ())
 
                 def capacity(self):
-                    transport = getattr(self._plane, "_transport", None)
-                    for name in ("capacity", "usable_capacity"):
-                        member = getattr(transport, name, None)
-                        if member is None:
-                            continue
-                        try:
-                            return float(member() if callable(member) else member)
-                        except (TypeError, ValueError):
-                            continue
+                    """Usable capacity in units, as the bundle publishes it.
+
+                    Three wrong versions came before this one, each returning 0.0 and
+                    each reading as a verdict rather than an absence:
+
+                      * `usable_capacity()` called with no argument, which raised;
+                      * a bare `capacity` attribute, which does not exist;
+                      * `usable_capacity` looked up on `LocalBackend`, which has no such
+                        method -- the one on `transport.py` belongs to a different class.
+
+                    A fourth was wrong in a subtler way and broke conservation: this
+                    summed `advertise()`, while `fabric.usable` in the bundle came from
+                    the *curve*. Two different arithmetic paths produced two different
+                    numbers, so the siphon could send 4.0 units into a fabric the bundle
+                    reported as holding 1.27, and the conservation gate caught the
+                    disagreement as an overrun.
+
+                    The fix is not to reconcile them but to have one source. The plane
+                    measures the fabric once per tick in `_tick_fabric`; that measurement
+                    is what the bundle publishes, so it is what the siphon must respect.
+                    Reading it here makes "what the siphon may move" and "what the bundle
+                    says is usable" the same number by construction, and conservation
+                    becomes an identity rather than a coincidence.
+                    """
+                    measured = getattr(self._plane, "_fabric_usable", None)
+                    if measured is not None:
+                        return float(measured)
+
+                    # No tick has measured yet. Report absence rather than a fallback
+                    # figure: a siphon that invents a capacity is exactly the failure
+                    # this method's history is made of.
                     return 0.0
 
             adapter = (_TransportPeers(self)
@@ -337,6 +370,7 @@ class ExecutionPlane:
         self._tick_energy(delta)
         self._tick_thermal(delta, deadlines, graph)
         self._tick_layers(delta, deadlines)
+        self._tick_deadline(delta, deadlines, graph)
         self._tick_negotiation(delta, weights or {})
         self._tick_overhead(delta)
         self._tick_alignment(delta, weights or {})
@@ -356,6 +390,66 @@ class ExecutionPlane:
         # reports success.
         delta.reasons.update(self._reasons)
         return delta
+
+    def _tick_deadline(self, delta: BundleDelta, deadlines: dict[int, int] | None,
+                       graph) -> None:
+        """Publish the deadline state, and hand the inherited set to the siphon.
+
+        This is the link that was missing. `delta.deadline` was declared with a
+        default and never assigned, so `deadline.tasks` was always 0; the siphon
+        reads that count to decide whether there is critical work, so it reported
+        "no critical work this tick" forever, never sent a unit, and the whole
+        downstream chain -- boost, fabric growth, v-power -- had nothing to act on.
+        A reader can be perfectly lawful and the light still red because the thing
+        that moves work was never told there was any.
+
+        `_last_deadlines` is the same set the siphon consumes. It is written here,
+        where the deadlines are actually known, rather than read through
+        `getattr(self, "_last_deadlines", None)`, which silently returned None and
+        made the siphon's `units <= 0` branch unreachable-by-construction.
+        """
+        inherited: dict[int, int] = {}
+        if deadlines:
+            inherited = {int(pid): int(ns) for pid, ns in deadlines.items()
+                         if ns and int(ns) > 0}
+
+        # Record what arrived, always -- not only when it was empty. The daemon logs
+        # "tick_plane assembling 1 deadline(s)" while the bundle says "received 0", and
+        # both are true only if they describe different ticks. Carrying the count in the
+        # bundle makes every written document say which tick it is, so the disagreement
+        # cannot survive another round.
+        delta.reasons["deadline_received"] = (
+            f"{len(deadlines or {})} deadline(s) arrived, {len(inherited)} usable")
+
+        # Inheritance tightens a partner's deadline by the hop it takes to reach it.
+        # Kept separate from the configured set so `tasks` counts what is actually
+        # being enforced, not what was configured before the walk.
+        if graph is not None and inherited:
+            try:
+                import deadline_inheritance
+                walk = deadline_inheritance.inherit(inherited, graph)
+                for pid, ns in walk.deadlines.items():
+                    inherited.setdefault(int(pid), int(ns))
+            except Exception as exc:  # noqa: BLE001 - a walk fault must not stop the tick
+                delta.reasons.setdefault(
+                    "inheritance", f"{type(exc).__name__}: {exc}")
+
+        self._last_deadlines = inherited
+
+        delta.deadline = bundle.DeadlineState(
+            t2_ns=config.T2_NS,
+            tasks=len(inherited),
+            misses=int(getattr(self, "_deadline_misses", 0) or 0),
+            worst_latency_ns=int(getattr(self, "_deadline_worst_ns", 0) or 0),
+        )
+        if not inherited:
+            # Name what actually arrived, not just that it was empty. Four CI runs
+            # reported this reason while the daemon's environment demonstrably held a
+            # valid pid, and each investigation could only infer which side was wrong.
+            delta.reasons.setdefault(
+                "deadline",
+                f"no deadline configured for any tracked pid "
+                f"(received {len(deadlines or {})} deadline(s))")
 
     def _tick_thermal(self, delta: BundleDelta, deadlines: dict[int, int] | None,
                       graph) -> None:
@@ -568,6 +662,26 @@ class ExecutionPlane:
             if result.status == "fired" and not traj["ok"] and traj["reason"]:
                 result.reason = (result.reason + "; " if result.reason else "") + traj["reason"]
 
+            # `B*`, the boost above which growth outruns consumption.
+            #
+            # It was computed only by `verify_boost.py`, so the live bundle carried
+            # `sustain_threshold: null` on every tick -- a published field that nothing
+            # ever filled. The closed form is a property of the configured exponents, not
+            # of the sample, so it can be reported every tick; the history is passed only
+            # so the model's exponents are checked against observation when there is
+            # enough of it to check.
+            try:
+                import boost as boost_module
+
+                threshold, threshold_why = boost_module.sustain_threshold(
+                    self._boost_history)
+                result.sustain_threshold = threshold
+                if threshold is None:
+                    delta.reasons.setdefault("boost_threshold", threshold_why)
+            except Exception as exc:  # noqa: BLE001
+                delta.reasons.setdefault(
+                    "boost_threshold", f"{type(exc).__name__}: {exc}")
+
             delta.boost = result
             if result.status != "fired":
                 delta.reasons.setdefault(
@@ -735,6 +849,8 @@ class ExecutionPlane:
             retry=int(state.get("retry", 0) or 0),
             fraction=float(state.get("fraction", 0.0) or 0.0),
             budget_ns=int(state.get("budget_ns", 0) or 0),
+            budget_rate_ns=int(state.get("budget_rate_ns", 0) or 0),
+            window_s=float(state.get("window_s", 0.0) or 0.0),
             cutoff_ns=int(state.get("cutoff_ns", 0) or 0),
             cell=state.get("cell", "LG"),
             reason=state.get("reason", ""),
@@ -782,10 +898,18 @@ class ExecutionPlane:
                 delta.reasons.setdefault("siphon", "no critical work this tick")
                 return
 
-            deadline_ns = min(deadlines.values()) if deadlines else 0
+            # `deadlines` holds durations (how long the work has), but the siphon
+            # compares against an absolute monotonic clock. Passing the duration
+            # directly made every send refuse with "deadline already passed",
+            # because 1.5e9 ns is always less than the monotonic clock's ~1e14.
+            # Converting to an absolute instant here is what makes the comparison
+            # the same kind of quantity on both sides.
+            now = time.monotonic_ns()
+            remaining_ns = min(deadlines.values()) if deadlines else 0
+            deadline_abs_ns = (now + int(remaining_ns)) if remaining_ns else 0
             receipt = self._siphon.send(
-                siphon_module.Critical(units=units, deadline_ns=int(deadline_ns)),
-                now_ns=time.monotonic_ns(),
+                siphon_module.Critical(units=units, deadline_ns=deadline_abs_ns),
+                now_ns=now,
             )
             self._siphon_last = receipt
             stats = self._siphon.stats
@@ -854,6 +978,72 @@ class ExecutionPlane:
         except Exception as exc:  # noqa: BLE001
             delta.reasons["replay"] = f"{type(exc).__name__}: {exc}"
 
+    def _reconcile_npcs(self, class_to_cgroup: dict[str, str]) -> tuple[int, int, str]:
+        """Spawn an NPC per tracked class, retire NPCs whose class is gone.
+
+        The population used to be empty forever: nothing in the repository ever called
+        `NPCMap.spawn`, so `_tick_npc` read zero records on every tick, returned early,
+        and `apply_all_weighted` -- the whole policy path -- was dead code in the live
+        daemon. The bundle reported it honestly ("the NPC map is open but holds no
+        records"), which is why it looked like a legitimate idle state rather than a
+        missing call.
+
+        An NPC here is an identity for a *class*, not for a process: one record per
+        distinct class signature the daemon has admitted, keyed by that class's u32
+        digest. That matches what the policy layer consumes -- a policy per NPC, applied
+        to the NPC's class cgroup -- and it keeps the map bounded by the number of
+        classes rather than by the process table.
+
+        Returns `(spawned, retired, reason)`.
+        """
+        if self._npc_map is None:
+            return 0, 0, self._reasons.get("npc", "not opened")
+
+        import policy
+
+        wanted: dict[int, str] = {}
+        for signature in class_to_cgroup:
+            digest = policy.class_digest(signature)
+            if digest:
+                wanted[digest] = signature
+        if not wanted:
+            return 0, 0, "no tracked classes to represent"
+
+        try:
+            existing = {int(r["id"]) for r in self._npc_map.all()}
+        except Exception as exc:  # noqa: BLE001
+            return 0, 0, f"snapshot failed: {type(exc).__name__}: {exc}"
+
+        spawned = 0
+        retired = 0
+        errors: list[str] = []
+
+        for digest, signature in sorted(wanted.items()):
+            if digest in existing:
+                continue
+            try:
+                self._npc_map.spawn(digest, class_id=digest,
+                                    policy_id=policy.policy_for(signature))
+                spawned += 1
+            except (ValueError, OSError) as exc:
+                # A refused spawn is recorded rather than raised: one bad class must not
+                # stop the others from being represented.
+                errors.append(f"{signature}: {exc}")
+
+        # Retire NPCs whose class no longer exists. Without this the map only grows, and
+        # a retired workload would keep its weight forever.
+        for stale in existing - set(wanted):
+            try:
+                if self._npc_map.retire(stale):
+                    retired += 1
+            except OSError as exc:
+                errors.append(f"retire {stale}: {exc}")
+
+        reason = ""
+        if errors:
+            reason = "; ".join(errors[:3])
+        return spawned, retired, reason
+
     def _tick_npc(self, delta: BundleDelta, weights: dict[str, int],
                   class_to_cgroup: dict[str, str]) -> None:
         """Snapshot the population and apply each NPC's policy.
@@ -866,6 +1056,10 @@ class ExecutionPlane:
             delta.reasons.setdefault("npc", self._reasons.get("npc", "not opened"))
             return
 
+        spawned, retired, reconcile_reason = self._reconcile_npcs(class_to_cgroup)
+        if reconcile_reason:
+            delta.reasons.setdefault("npc", reconcile_reason)
+
         try:
             residents = self._npc_map.all()
         except Exception as exc:  # noqa: BLE001
@@ -874,7 +1068,7 @@ class ExecutionPlane:
 
         delta.npc = bundle.NPCState(
             resident=len(residents),
-            retired=0,
+            retired=retired,
             generation=max((r.get("generation", 0) for r in residents), default=0),
             pinned=True,
         )
@@ -890,6 +1084,12 @@ class ExecutionPlane:
                 "the NPC map is open but holds no records; no identity has been "
                 "spawned since the map was created",
             )
+            # Policy is not applied, but the weights the plane already wrote are still
+            # a fact about the machine, and the arbitration experiment still says
+            # whether they arbitrate. Reporting them here keeps the calm claim visible
+            # in exactly the state -- no resident workload -- where it is easiest to
+            # lose track of it.
+            delta.policy = self._policy_snapshot({})
             return
 
         if not weights:
@@ -898,6 +1098,12 @@ class ExecutionPlane:
                 f"{len(residents)} NPC(s) resident but no class weights were "
                 "supplied, so no policy could be applied",
             )
+            # Still publish the policy block. Returning here left `policy: {}`, and the
+            # contract requires `policy.weights` and `policy.arbitration` -- so a tick
+            # with resident NPCs but no weights produced a bundle that failed its own
+            # contract. The weights the plane already wrote are a fact about the machine
+            # whether or not this tick applied any.
+            delta.policy = self._policy_snapshot({})
             return
 
         # Policy is applied to the cgroup each NPC's class maps to.
@@ -928,8 +1134,87 @@ class ExecutionPlane:
                     "policy_deferred",
                     f"{len(result['deferred'])} NPCs had no class cgroup",
                 )
+            # The weights as the kernel reports them, not as they were requested. This
+            # is the difference between "policy applied" and "policy took effect".
+            delta.policy = self._policy_snapshot(result.get("readback", {}))
         except Exception as exc:  # noqa: BLE001
             delta.reasons["policy"] = f"{type(exc).__name__}: {exc}"
+
+    def _policy_snapshot(self, readback: dict[str, int]) -> dict:
+        """The policy block as the bundle carries it.
+
+        `weights` is what the kernel holds. When no NPC is resident nothing new was
+        written, so the kernel's current value is read directly rather than reported as
+        an empty mapping -- "we did not write it" and "the weight is 100" are different
+        statements and the bundle should make the second one.
+        """
+        weights = dict(readback)
+        if not weights:
+            weights = _current_weights()
+        return {
+            "weights": weights,
+            "arbitration": self._arbitration,
+            "reason": "" if weights else "no cgroup under the plane root had a weight",
+        }
+
+    def run_arbitration(self, seconds: float = 3.0) -> dict:
+        """Prove the weight arbitrates, by contending for one core and measuring it.
+
+        Deliberately *not* part of `tick()`. This creates two busy loops and pins them
+        to one CPU; a monitor that manufactures contention while measuring the machine
+        would be measuring itself. It runs when asked -- at install, or on an explicit
+        call -- and the result is carried in the bundle from then on.
+
+        The result is stored as-is, including a `weight does NOT bind` verdict, so a
+        machine whose scheduler ignores the weight reports that instead of quietly
+        showing a calm it does not have.
+        """
+        import os
+        import sys
+
+        tool = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "tools", "weight_experiment.py")
+        if not os.path.exists(tool):
+            self._arbitration = {
+                "verdict": "not run: tools/weight_experiment.py is not installed",
+                "ok": False,
+            }
+            return self._arbitration
+
+        import json
+        import subprocess
+
+        try:
+            completed = subprocess.run(
+                [sys.executable, tool, "--json", "--seconds", str(seconds)],
+                capture_output=True, text=True, timeout=seconds + 30,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._arbitration = {
+                "verdict": f"not run: {type(exc).__name__}: {exc}",
+                "ok": False,
+            }
+            return self._arbitration
+
+        if completed.returncode != 0:
+            self._arbitration = {
+                "verdict": f"not run: exit {completed.returncode}: "
+                           f"{completed.stderr.strip()[:200]}",
+                "ok": False,
+            }
+            return self._arbitration
+
+        try:
+            result = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            self._arbitration = {
+                "verdict": f"not run: unparseable output: {exc}", "ok": False,
+            }
+            return self._arbitration
+
+        result["ok"] = result.get("verdict", "").startswith("weight binds")
+        self._arbitration = result
+        return result
 
     def _tick_fabric(self, delta: BundleDelta) -> None:
         """Measure a bounded number of peers and record the curve."""
@@ -955,8 +1240,17 @@ class ExecutionPlane:
                 reachable=shape["reachable"],
                 curve=curve,
                 usable=shape["usable"],
+                total=shape["total"],
+                clipped=shape["clipped"],
+                tau_ns=shape["tau_ns"],
+                derived_tau_ns=shape["derived_tau_ns"],
             )
+            # Publish the same number to the siphon. This is the single source that makes
+            # conservation an identity: the siphon may move at most what the bundle says
+            # is usable, because it reads the figure the bundle is about to publish.
+            self._fabric_usable = float(shape["usable"])
         except Exception as exc:  # noqa: BLE001
+            self._fabric_usable = 0.0
             delta.reasons["fabric"] = f"{type(exc).__name__}: {exc}"
 
     def _tick_resource(self, delta: BundleDelta) -> None:
@@ -1013,6 +1307,33 @@ class ExecutionPlane:
                 self._transport.close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _current_weights() -> dict[str, int]:
+    """Read every direct child cgroup's `cpu.weight` under the plane's root.
+
+    Used when no NPC is resident: nothing was written this tick, but the weights the
+    plane wrote earlier are still in force, and a monitor that reports an empty mapping
+    there is hiding a fact rather than reporting an absence.
+    """
+    import os
+
+    root = config.CG_ROOT
+    out: dict[str, int] = {}
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return out
+    for name in names:
+        path = os.path.join(root, name, "cpu.weight")
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as handle:
+                out[name] = int(handle.read().strip())
+        except (OSError, ValueError):
+            continue
+    return out
 
 
 def probe() -> dict:

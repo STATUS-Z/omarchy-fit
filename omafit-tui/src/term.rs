@@ -6,6 +6,7 @@
 
 use anyhow::Result;
 use crossterm::cursor::Show;
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::execute;
 use ratatui::Terminal;
@@ -23,7 +24,11 @@ impl TerminalGuard {
     pub fn enter() -> Result<Self> {
         let mut stdout = io::stdout();
         enable_raw_mode()?;
-        if let Err(e) = execute!(stdout, EnterAlternateScreen) {
+        // Mouse capture is part of entering, not a separate opt-in: a TUI that
+        // answers the mouse only sometimes is worse than one that never does,
+        // because the user cannot predict which. `restore` disables it, so the
+        // shell gets its own selection behaviour back on exit.
+        if let Err(e) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
             // Raw mode is already on at this point; leaving it on would be worse
             // than the original failure.
             let _ = disable_raw_mode();
@@ -53,7 +58,7 @@ impl Drop for TerminalGuard {
 /// failure and a second call must not panic.
 pub fn restore() {
     let _ = disable_raw_mode();
-    let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+    let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen, Show);
 }
 
 pub fn install_panic_hook() {

@@ -12,7 +12,7 @@ light:
 | Full red | **when running like shit** — over budget or unlawful cell |
 
 Hover: ticks, reader budget, cell, siphon peers.  
-Left click: `omarchy-launch-or-focus-tui omafit`.
+Left click: `omarchy-launch-or-focus-tui omafit2`.
 
 The channel is `/var/lib/omarchy-fit/bundle.json`, watched (with a slow fallback
 reload because the daemon replaces the inode). Nothing here re-implements

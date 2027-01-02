@@ -35,13 +35,163 @@ jobs:
       - name: Install BPF build dependencies
         run: |
           sudo apt-get update
+          # `pahole` is not optional: bpf/build.sh generates vmlinux.h from BTF with it,
+          # and without it the build fails with "missing dependency: pahole". The gate
+          # reported exactly that once the build row started naming its reason.
           sudo apt-get install -y clang llvm libbpf-dev linux-tools-common \
-            linux-tools-generic bpftool
+            linux-tools-generic bpftool dwarves pahole
+
+      - name: Install turbo
+        run: npm install --global turbo@^2.0.0
+
+      # Restore the two expensive build artifacts instead of rebuilding them. Between
+      # them the eBPF objects (~75 s of clang) and omafit2 (~5 min of btop++) are most of
+      # a 20-minute run. Turborepo hashes the *inputs* of each package, so a change to
+      # bpf/npc.bpf.c rebuilds only the BPF object and leaves omafit2 cached.
+      #
+      # The cache key includes the OS and architecture through turbo's own hashing, so a
+      # runner image change invalidates it rather than restoring an incompatible object.
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bpf/**', 'omafit2/src/**', 'omafit2/include/**', 'omafit2/CMakeLists.txt', 'turbo.json', 'package.json') }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Run the full delta
         # `sudo` because the harness opens BPF maps and writes cgroups. The
         # Makefile target writes full_delta_report.json.
-        run: sudo -E env "PATH=$PATH" make full-delta
+        #
+        # The daemon is installed and started first. `conservation`, `life`,
+        # `upgrade_sim`, `transport` and `fabric` all read the *live* bundle, so on a
+        # bare runner they failed with "no readable bundle" -- the gate has been red on
+        # this branch since before the 0.21.0 work, three rows failing for a reason that
+        # had nothing to do with the code under test.
+        #
+        # Installing it means the gate measures what it says it measures. If the unit
+        # cannot start here, the harness now names that instead of letting five rows
+        # fail with unrelated-looking reasons.
+        run: |
+          sudo ./apply.sh || echo "apply.sh reported a problem; the gate will name it"
+
+          # A runner has no compositor, so the daemon sees no focused window, so no
+          # deadline is configured, so the siphon has nothing to move and `conservation`
+          # is legitimately unmeasurable. Point the daemon at a real process instead:
+          # the override makes the whole chain run against work that actually exists,
+          # which is what the row is supposed to measure.
+          #
+          # Without this the gate has been red on this branch since before 0.21.0, with
+          # `work_out unmeasured` -- a true statement about a bare runner and not a
+          # defect in the fit.
+          setsid sh -c 'while :; do :; done' >/dev/null 2>&1 &
+          WORKLOAD_PID=$!
+          echo "synthetic foreground workload: $WORKLOAD_PID"
+          sudo mkdir -p /etc/systemd/system/omarchy-fit.service.d
+          # Remove any drop-in from an earlier run before writing this one. A leftover
+          # pointing at a dead pid makes the daemon reject the override while its
+          # environment still holds a value -- reproduced locally: the bundle reported
+          # `foreground: None` with the variable plainly set.
+          sudo rm -f /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf
+          printf '[Service]\nEnvironment=OMARCHY_FIT_FOREGROUND_PID=%s\n' "$WORKLOAD_PID" \
+            | sudo tee /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf >/dev/null
+          sudo chmod 0644 /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf
+          echo "drop-in contents:"; sudo cat /etc/systemd/system/omarchy-fit.service.d/30-foreground.conf
+          sudo systemctl daemon-reload
+          sudo systemctl restart omarchy-fit || true
+
+          # Prove the override reached the daemon before trusting any downstream row.
+          # Without this the gate reported a green `conservation` on a zero-zero
+          # comparison, because the siphon never moved anything -- the override had not
+          # taken effect and nothing said so. The previous run printed exactly that:
+          #   daemon main pid: 5430
+          #   WARNING: the override is not in the daemon environment
+          sleep 4
+          MAIN=$(systemctl show omarchy-fit -p MainPID --value)
+          echo "daemon main pid: $MAIN"
+          # `sudo tr < /proc/...` reads as the *invoking* user, because the shell does
+          # the redirection before sudo runs. That reported "not in the environment" on a
+          # machine where the override demonstrably worked. Read it as root properly.
+          sudo cat "/proc/$MAIN/environ" | tr '\0' '\n' | grep OMARCHY_FIT_FOREGROUND_PID \
+            || echo "WARNING: the override is not in the daemon environment"
+          echo "workload alive: $(test -d /proc/$WORKLOAD_PID && echo yes || echo no)"
+          echo "unit environment:"; systemctl show omarchy-fit -p Environment --value
+
+          # Ask the *installed* module what it resolves, not what the environment says.
+          # The two disagreed on the previous run: the override was demonstrably in the
+          # daemon's environment, and the bundle still reported no deadline. This prints
+          # the function's own answer so the next failure names the branch it took.
+          sudo env OMARCHY_FIT_FOREGROUND_PID="$WORKLOAD_PID" python3 -c 'import sys,os; sys.path.insert(0,"/usr/local/lib/omarchy-fit"); import fitd; print("installed:", fitd.__file__); print("env:", os.environ.get("OMARCHY_FIT_FOREGROUND_PID")); print("foreground_pid:", fitd.Fit.foreground_pid()); print("proc exists:", os.path.isdir("/proc/"+os.environ.get("OMARCHY_FIT_FOREGROUND_PID","0")))'
+
+          # Give the first ticks time to measure the fabric, classify the workload, and
+          # move a unit through the siphon. Poll the bundle for evidence rather than
+          # sleeping a guessed interval: `conservation` needs `siphon.units` to be
+          # recorded, which only happens on a tick that actually moved something.
+          for i in $(seq 1 30); do
+            sudo systemctl is-active --quiet omarchy-fit && break
+            sleep 2
+          done
+          for i in $(seq 1 45); do
+            if sudo grep -q '"status": "sent"' /var/lib/omarchy-fit/bundle.json 2>/dev/null; then
+              echo "siphon has moved work after ~$((i*2))s"
+              break
+            fi
+            sleep 2
+          done
+          sudo systemctl is-active omarchy-fit || echo "daemon is not active"
+
+          # The daemon's stderr goes to the journal, not this step's stdout, so a startup
+          # message about the override is invisible here. Dump it explicitly: without
+          # this the last four runs each needed another instrumented push to answer the
+          # same question.
+          echo "--- daemon journal ---"
+          sudo journalctl -u omarchy-fit --no-pager -n 20 | grep -iE "foreground|override" || echo "(no foreground line in the journal)"
+          echo "--- end journal ---"
+
+          # Wait for the *current* daemon to have written a bundle that shows a deadline.
+          # The restart above starts a new process, and the gate was previously reading a
+          # bundle the previous one had written -- four seconds after the good daemon came
+          # up, with the old file still on disk. Checking the bundle rather than the
+          # clock is the only way to know the measurement reflects this process.
+          for i in $(seq 1 40); do
+            if sudo grep -q '"tasks": [1-9]' /var/lib/omarchy-fit/bundle.json 2>/dev/null; then
+              echo "bundle shows a configured deadline after ~$((i*2))s"
+              break
+            fi
+            sleep 2
+          done
+
+          # Print the exact evidence the gate will read, immediately before it runs,
+          # including which process wrote it. Two rounds were spent discovering that
+          # "the deadline appeared" and "the gate saw a deadline" were different claims.
+          # The bundle now carries the writer's pid and instance, so a stale file is
+          # distinguishable from a live daemon instead of being inferred from timing.
+          echo "--- bundle immediately before the gate ---"
+          sudo python3 -c 'import json; b=json.load(open("/var/lib/omarchy-fit/bundle.json")); print("writer pid:", b.get("pid"), "instance:", b.get("instance"), "started:", b.get("started_at")); print("updated:", b.get("updated"), "ticks:", b.get("ticks")); print("deadline.tasks:", (b.get("deadline") or {}).get("tasks")); print("siphon:", (b.get("siphon") or {}).get("status"), (b.get("siphon") or {}).get("units")); print("received:", (b.get("plane_reasons") or {}).get("deadline_received"))'
+          MAIN_NOW=$(systemctl show omarchy-fit -p MainPID --value)
+          echo "daemon MainPID now: $MAIN_NOW  (must match the writer pid above)"
+          echo "--- end bundle ---"
+
+          sudo -E env "PATH=$PATH" make full-delta
+
+      # Save the cache even when the gate fails: the builds are valid regardless of
+      # whether a downstream measurement row passed, and throwing them away means the
+      # next run pays the full 20 minutes again.
+      #
+      # `if-no-files` is guarded because the previous run reported
+      # "Path Validation Error: Path(s) specified in the action for caching do(es) not
+      # exist" -- when the build fails before turbo writes anything, `.turbo/cache` is
+      # absent and the action errors instead of skipping.
+      - name: Ensure the cache directory exists
+        if: always()
+        run: mkdir -p .turbo/cache
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bpf/**', 'omafit2/src/**', 'omafit2/include/**', 'omafit2/CMakeLists.txt', 'turbo.json', 'package.json') }}
 
       - name: Upload the report
         if: always()

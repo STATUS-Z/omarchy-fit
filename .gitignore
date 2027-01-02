@@ -1,10 +1,18 @@
-__pycache__/
-*.pyc
-bpf/include/vmlinux.h
-*.o
-bpf/npc.o
-monitor/target/
-scheduler/target/
-full_delta_report.json
 bpf/include/
+bpf/include/vmlinux.h
+bpf/npc.o
+dist/
+full_delta_report.json
+monitor/target/
+node_modules/
+*.o
 omafit-tui/target/
+*.pyc
+__pycache__/
+scheduler/target/
+.turbo/
+
+# Build output. Tracked until 0.21.0, which is why Turborepo refused to cache
+# omafit2: a cached output is restored over the working tree, and turbo treats a
+# tracked file as source rather than as an artifact.
+omafit2/build/

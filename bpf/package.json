@@ -1,0 +1,9 @@
+{
+  "name": "omarchy-fit-bpf",
+  "version": "0.21.0",
+  "private": true,
+  "description": "The eBPF objects. A package.json beside the build so Turborepo can cache this target independently of omafit2 -- it is ~75 s of clang and nothing downstream cares how it was produced.",
+  "scripts": {
+    "build": "./build.sh"
+  }
+}

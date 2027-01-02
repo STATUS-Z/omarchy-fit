@@ -52,9 +52,18 @@ echo "generating $VMLINUX from BTF"
 mkdir -p "$INCLUDE"
 pahole -F btf --compile 2>/dev/null > "$VMLINUX.raw"
 
-# Strip the two typedefs that collide with clang's builtin. Done in python
-# because the patterns contain characters that make shell quoting fragile.
+# Strip the typedefs that collide with clang's builtin types or that pahole emits
+# without a definition. Done in python because the patterns contain characters that
+# make shell quoting fragile.
+#
+# `single` is the third of this family and was found the hard way: CI reported
+#   vmlinux.h:37333:2: error: unknown type name 'single'
+# on a kernel whose BTF carries a `single` typedef that pahole does not resolve into a
+# usable declaration. Nothing in the BPF program references it, so the declaration is
+# dropped rather than patched -- inventing a definition for a type we do not use would
+# be guessing at the kernel's intent.
 python3 - "$VMLINUX.raw" "$VMLINUX" <<'PY'
+import re
 import sys
 
 src, dst = sys.argv[1], sys.argv[2]
@@ -65,6 +74,20 @@ for line in lines:
     if stripped.startswith("typedef struct __va_list_tag"):
         continue
     if stripped == "typedef __builtin_va_list va_list;":
+        continue
+    # pahole emits a member whose type it never defined, and the exact shape matters:
+    #
+    #   single double              ratio;                /*    32     8 */
+    #
+    # That is an x87 80-bit float whose BTF names it `single double`, which is not valid
+    # C. The first two attempts at this were wrong in instructive ways: stripping
+    # `typedef ... single;` removed the definition and left the reference, and requiring
+    # the line to end with `;` missed this one because it ends with a comment.
+    #
+    # Any line naming `single` as a type is dropped, whatever follows it. Nothing in this
+    # program references it, and inventing a definition would be fabricating kernel
+    # semantics to satisfy a compiler.
+    if re.search(r"\bsingle\b", stripped):
         continue
     kept.append(line)
 open(dst, "w", encoding="utf-8").write("".join(kept))

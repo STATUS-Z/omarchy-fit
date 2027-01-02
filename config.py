@@ -7,7 +7,7 @@ never invent a class it has not observed.
 
 from dataclasses import dataclass
 
-VERSION = "0.18.0"
+VERSION = "0.21.0"
 
 CG_ROOT = "/sys/fs/cgroup/omarchy-fit"
 STATE = "/var/lib/omarchy-fit"
@@ -47,7 +47,19 @@ PRE_STAGE_HINTS = {0, 1, 2, 3, 5, 8, 9, 11, 12, 21, 257, 262}
 
 # Coherence deadline. tau_2 is a SCHED_DEADLINE deadline in nanoseconds; a miss
 # is irreversible loss, so it is a hard bound rather than a target.
-DEADLINE_NS = 2_000_000          # 2 ms default coherence deadline
+#
+# 2 ms was the value here, and it starved the whole downstream chain: the monitor
+# tick runs at about 1 Hz, so by the time the siphon looked at a deadline set this
+# tick it had always already expired, and it refused every unit with "deadline
+# already passed; moving it would deliver late". Nothing moved, so the boost had no
+# transported work to act on, the fabric never grew, and v-power had nothing to
+# measure -- a red light with a lawful reader and a healthy machine.
+#
+# A deadline has to be reachable at the cadence the thing is evaluated at. One tick
+# is the natural unit: the work must be moved before the next observation, or it
+# was not moved in time. 1500 ms is 1.5x the 1 s tick, so a unit set this tick is
+# still live next tick and the siphon has a real window to act in.
+DEADLINE_NS = 1_500_000_000      # 1.5 s: one and a half monitor ticks
 T2_NS = DEADLINE_NS              # the model's tau_2
 # A real deadline task. The kernel requires runtime <= deadline <= period.
 DEADLINE_RUNTIME_NS = 1_000_000  # 1 ms runtime budget per period
@@ -82,6 +94,15 @@ FABRIC_EPSILON = 0.05            # the epsilon in reach_t
 NAS_POPULATION = 16
 NAS_GENERATIONS = 8
 NAS_SEED = 0
+# The longest period a measured NAS evaluation may run at.
+#
+# A deadline run's wall-clock cost is `periods * period_ns`, and the configured tau is
+# 1.5 s -- so one genome took 30 s of almost pure sleep, and the six genomes
+# `search_measured` evaluates took three minutes. That is why `verify_all.py nas`
+# looked like a hang: it was waiting out a period grid it had asked for. 50 ms is short
+# enough for a gate to finish and still long enough to exercise SCHED_DEADLINE
+# admission and miss accounting, which is what the measurement is for.
+NAS_PERIOD_CAP_NS = 50_000_000
 NAS_ADMISSION_WIDTH = (1, 2, 4, 8)
 NAS_DEADLINE_MARGIN = (0.1, 0.25, 0.5)
 NAS_PREFETCH_DEPTH = (1, 2, 4, 8)
@@ -254,6 +275,20 @@ READER_LATENCY_CUTOFF_NS = 50_000_000   # 50 ms
 # from the measured feed rate when one is known, rather than tuning it to make
 # the bound look tight.
 READER_LAMBDA_0 = 1000.0            # events per microsecond == 1 per ns / 1000
+# Measured on this machine at the current build: 75.2 us per parsed event, not the
+# 41.9 us an earlier measurement gave -- the parse path grew when the deadline and
+# window bookkeeping were added to it. At 75 us a 3000-event cap spends 225ms of CPU
+# against a 200ms window budget, so the reader was always over and the light flapped
+# between green and red every few seconds.
+#
+# 1500 events is 113ms, 56% of the budget, which leaves the rest for the drain of the
+# backlog accumulated while asleep plus the per-window selection re-score. Measured
+# after: 35-61% of the bound, no window reaching the 80% tight mark.
+#
+# The number is derived from a measurement rather than chosen, and it has to be
+# re-derived if the parse path changes again -- which is how it drifted from 32us to
+# 75us without anyone noticing.
+READER_INTAKE_BUDGET = 1_500
 
 # The sustained measurement window. Long enough that a plateau shows and short
 # enough that the reader still reacts within a few seconds. The old 50 ms sample

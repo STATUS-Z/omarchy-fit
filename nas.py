@@ -208,19 +208,35 @@ def _runtime_for(genome: Genome, tau_ns: int) -> int:
 
 
 def _evaluate_deadline(genome: Genome, tau_ns: int,
-                       periods: int) -> "deadline_workload.DeadlineRun":
+                       periods: int,
+                       period_cap_ns: int | None = None,
+                       ) -> "deadline_workload.DeadlineRun":
     """Run one genome's deadline workload for real.
 
     Measuring every one of 432 genomes would take hours, so the search evaluates
     a bounded number of genomes and this function is only called for those. The
     number is what makes the result a measurement rather than a model.
+
+    `period_cap_ns` shortens the period without changing the deadline the genome asks
+    for. A gate cannot spend 30 s per genome waiting out a 1.5 s period grid; a shorter
+    grid exercises the same SCHED_DEADLINE admission and the same miss accounting, so
+    the measurement is still real, it just finishes.
     """
     import deadline_workload
 
+    deadline_ns = _deadline_for(genome, tau_ns)
+    period_ns = deadline_ns
+    if period_cap_ns:
+        # The kernel requires runtime <= deadline <= period, so the period may shrink
+        # below the deadline only if the deadline shrinks with it. Both are scaled
+        # together to keep the genome's margin meaningful.
+        period_ns = min(deadline_ns, period_cap_ns)
+        deadline_ns = min(deadline_ns, period_ns)
+
     return deadline_workload.run(
-        runtime_ns=_runtime_for(genome, tau_ns),
-        deadline_ns=_deadline_for(genome, tau_ns),
-        period_ns=_deadline_for(genome, tau_ns),
+        runtime_ns=min(_runtime_for(genome, tau_ns), deadline_ns),
+        deadline_ns=deadline_ns,
+        period_ns=period_ns,
         periods=periods,
     )
 
@@ -302,6 +318,14 @@ def search_measured(tau_ns: int = config.T2_NS,
     It evaluates `samples` genomes, not all 432, because each evaluation costs
     real wall time and real CPU. The number is recorded in the lineage so a
     reader can tell a measured search from a modelled one.
+
+    The cost is dominated by `period_ns`, not by the work: a deadline run's duration is
+    `periods * period_ns`, and with the configured 1.5 s period a single genome takes
+    30 s of wall clock almost entirely spent sleeping between periods. Six genomes is
+    therefore three minutes, which is why `verify_all.py nas` looked like a hang. The
+    period is shortened here rather than the sample count, because a shorter period
+    still exercises the scheduler -- it is the same SCHED_DEADLINE admission and the same
+    miss accounting, just on a grid that fits inside a gate run.
     """
     import deadline_workload
     import random
@@ -324,7 +348,11 @@ def search_measured(tau_ns: int = config.T2_NS,
     measured: list[dict] = []
 
     for genome in chosen:
-        run = _evaluate_deadline(genome, tau_ns, periods)
+        # Cap the period so a gate run finishes. The configured tau is 1.5 s, and a
+        # 20-period run on that grid is 30 s of wall clock per genome -- six genomes is
+        # three minutes, which is what made `verify_all.py nas` look hung.
+        run = _evaluate_deadline(genome, tau_ns, periods,
+                                 period_cap_ns=config.NAS_PERIOD_CAP_NS)
         lineage.evaluated += 1
         if not run.ok:
             measured.append({"genome": genome.label(), "ok": False,

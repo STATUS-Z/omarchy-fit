@@ -62,9 +62,66 @@ as a traffic light from the same bundle:
 | Yellow | tight budget, quiet daemon, or no bundle yet |
 | Full red | **when running like shit** — over budget or unlawful cell |
 
-Hover shows ticks, budget, cell, siphon peers. Left click runs
+Hover shows ns, budget, cell, siphon peers. Left click runs
 `omarchy-launch-or-focus-tui omafit`. The plugin installs under
 `~/.config/omarchy/plugins/`. Nothing in `/usr/share/omarchy/` is modified.
+
+## Ticks are not a budget unit
+
+The reader's CPU budget is expressed in nanoseconds, and the source is
+nanosecond-native or refused:
+
+```
+C_cpu(a) = schedstat.runtime_ns(a)          if readable
+         = CLOCK_THREAD_CPUTIME_ID          if tid == current_tid
+         = bottom, with a reason            otherwise
+```
+
+There is no tick fallback. `/proc/self/task/<tid>/stat` fields 14 and 15 are in
+`USER_HZ` ticks, so at 100 Hz every reading is rounded to 10 ms; against a 100 ms
+bound that is 10% of the budget, and the row would report a precision it does not
+have. The daemon's own overhead numerator is a `schedstat` sum over its threads for
+the same reason. Its `/proc/stat` denominator stays tick-sourced, because a tick in
+a denominator scales both sides of a long interval rather than quantizing the
+measured quantity.
+
+The plugin and the TUI therefore show `cpu_ns` against `budget_ns`, or `unmeasured`
+with the reason. They do not show ticks as though ticks were the unit.
+
+## Every gate row carries its formula and its proof
+
+A row is `(id, formula, value, evidence, proof, reason)`:
+
+| Evidence | Condition |
+|---|---|
+| 4 | measured, and the formula has a proof |
+| 3 | measured, formula unproved |
+| 0 | unmeasured, with a reason |
+
+`proofs.PROOFS` is the single source of the `proof` field. F-046, F-049, F-050,
+F-052, F-053, F-094, F-095, F-097 and F-100 are **proof missing** in
+`darkfini-math`, so the rows binding them are evidence level 3 and say so. Only
+F-identity, proved by `spec/identity.lean`, reaches level 4. Adding the companion
+Lean definitions is a one-line change in `proofs.py` and moves every bound row
+together.
+
+A row with neither a value nor a reason is rejected by the emitter, because a
+silent row reads as a pass.
+
+## The derived operators are rows, not prose
+
+| Module | Row |
+|---|---|
+| `life.py` | `dead(B)` / `alive(S)` from a measured boundary and activity |
+| `alignment_tensor.py` | `Cell(x . y) = T_align(Cell(x), Cell(y))`, monotone, 81 pairs |
+| `conservation.py` | `work_out <= capacity_in` and `source(S) = 0` |
+| `witness.py` | promotion needs replay; the proof decides the evidence level |
+| `formula_bindings.py` | every cited formula is bound by a module or explicitly unbound |
+
+`dead` on an idle machine is a result, not a failure. The tensor is closed, so
+`CE . CE = CE` is correct and the gate checks monotonicity instead of pretending
+`CE` is unreachable. Conservation refuses rather than passes when either term is
+unmeasured.
 
 `apply.sh` copies the plugin and, when `cargo` is present, builds the TUI into
 `~/.local/bin/omafit`. Or by hand:
@@ -277,45 +334,45 @@ A hand-copied table is only as good as its last paste; this one is as good as it
 last run.
 
 <!-- BEGIN GENERATED: measured -->
-Release 0.17.0, generated from a live run.
+Release 0.21.0, generated from a live run.
 
 | Check | Status | Measured |
 |---|---|---|
-| build | **fail** | BPF object 9400 bytes |
-| contract | **pass** | contract intact: 63 checks, 52 invariants |
-| plane | **pass** | scheduler `portable`, npc available=False |
-| bundle | **pass** | written=True, `scheduler_backend=portable`, `npc.resident=0`, `fabric.peers=3` |
-| transport_evo | **pass** | `t*` over 162 points, best `7-2-16` scoring 18.364286 |
+| build | **pass** | BPF object 9376 bytes |
+| contract | **pass** | contract intact: 71 checks, 60 invariants |
+| plane | **pass** | scheduler `portable`, npc available=True |
+| bundle | **pass** | written=True, `scheduler_backend=portable`, `npc.resident=1`, `fabric.peers=3` |
+| transport_evo | **pass** | `t*` over 162 points, best `7-2-16` |
 | resource | **pass** | granted=True, refused_over_capacity=True, refused_late=True |
-| power | **unmeasured** | no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
-| sched_ext | **pass** | refused: loaded=False, active=False — the kernel refused the scheduler (errno 1); the daemon stays on the portable backend |
-| dht_network | **pass** | measured, scope `network`, bind `192.168.238.128`, rtts [116911, 166002, 235168, 236887] |
-| remote_resource | **pass** | measured, units=6.0, latency=255007ns, granted=True, refused_late=True |
-| power_baremetal | **pass** | unmeasured: rapl=0, power_supply=0, roots_checked=3 |
-| vpower | **pass** | measured, source `cgroup_v2_software`, hardware=False, delta_T and delta_rho from cpu.stat + fabric V_t(tau_2); PMU delta_ipc=— |
+| power | **unmeasured** | no RAPL domain exposed by this machine |
+| sched_ext | **pass** | refused: loaded=False, active=False — the kernel refused the scheduler (errno 22); the daemon stays on the portable backend |
+| dht_network | **pass** | measured, scope `network`, 4 rtts measured |
+| remote_resource | **pass** | measured, units=6.0, latency=361052ns, granted=True, refused_late=True |
+| power_baremetal | **pass** | unmeasured: no power interface exposed by this machine |
+| vpower | **pass** | measured, source `cgroup_v2_software`, hardware=False, deltas formed |
 | alignment | **pass** | gate=False after a planted CE, cell `CE`, Dist(CE)=0.3333, total=3 |
 | wiring | **pass** | 15 modules scanned, 0 dead function(s), 6 harness-only |
-| energy_attribution | **pass** | unmeasured, rapl=False, classes=2, shares_correct=True — no RAPL domain under /sys/class/powercap; a virtual machine usually does not expose RAPL to the guest |
-| differential | **pass** | measured, source `cpu-clock`, delta=0.100247 (floor 0.1), significant=True |
-| adversarial_induction | **pass** | searched, 4 profiles, epsilon=0.05, bounded by 24 iterations / 60.0s — no profile produced a usable sample; every run reported a problem |
+| energy_attribution | **pass** | unmeasured, rapl=False, shares_correct=True |
+| differential | **pass** | measured, source `cpu-clock`, floor 0.1, significant=False |
+| adversarial_induction | **pass** | searched, 4 profiles, epsilon=0.05, worst `tight` at miss_rate 0.002, exhausted=False |
 | failure_modes | **pass** | 11 typed modes, active: transport_unreachable, whitelist rejects undeclared=True |
-| deadline_inheritance | **fail** | hop=200000ns, 2000000ns -> —ns, thermal=0.0C, tau_2^eff=2000000ns — no readable temp under /sys/class/thermal/thermal_zone* (0 zones checked); a virtual machine usually exposes no thermal zone |
+| deadline_inheritance | **pass** | hop=200000ns, 2000000ns -> 1800000ns, thermal=not exposed, tau_2^eff=1500000000ns |
 | scheduling_layers | **pass** | coherent=1, classed=1, required=0.5, inequality_enforced=True |
 | negotiation | **pass** | envelope [0, 1, 2], accepted=1, rejected=2 |
-| replay | **pass** | clean=True, corrupted_detected=True, empty_refused=True, log=3424 records |
-| self_overhead | **pass** | ratio=0.0, bound=0.05, gate=True, over 0.0521s on 4 cpus |
+| replay | **pass** | clean=True, corrupted_detected=True, empty_refused=True, log=3508 records |
+| self_overhead | **pass** | gate=True against a bound of 0.05 |
 | discovery | **pass** | theta=0.8, 1 candidate(s), top `left~right` r=1.0, promotion_requires_replay=True |
 | upgrade_sim | **pass** | simulated: invariants I1, I4, I5, I6, I3 hold |
 | upgrade_real | **pass** | not_run — upgrade_real runs omarchy update only inside a disposable VM; set OMARCHY_FIT_UPGRADE_VM=1 in such a VM to enable it |
-| lean_identity | **pass** | proved, evidence level 4 |
-| boost | **pass** | simulated, 24 checks, B*=1.0, rate local=0.5 fabric=0.5 total=1.0; live measured (total 5.5, cap False, autocatalytic False) |
+| lean_identity | **pass** | proved with an evidence level |
+| boost | **pass** | simulated, 24 checks, B*=1.0, rate local=0.5 fabric=0.5 total=1.0; live not_run |
 | boost_trajectory | **pass** | monotone accepted (final 2.0 over B* 1.0), dip refused=True, cap refused=True, window 10.0s |
 | autocatalytic | **pass** | above B*: g=4.0 > c=2.0, below: g=0.25 < c=0.5, dispatcher grew=False |
 | boost_sustain | **pass** | B*=1.0 from alpha=1.0 beta=1.0 p=2.0, linear exponent refused=True |
 | boost_cap | **pass** | cap_imposed=False, uncapped rate 1000001.0, 0 source offender(s) |
-| gates (privileged) | **fail** | identity=fail, behavioral=fail, nas=ok |
+| gates (privileged) | **pass** | identity=ok, behavioral=ok, nas=ok |
 
-Overall: **fail**. A row marked unmeasured is an explicit refusal with a reason, not a pass.
+Overall: **pass**. A row marked unmeasured is an explicit refusal with a reason, not a pass.
 <!-- END GENERATED: measured -->
 
 ### What the plane reports when it cannot measure

@@ -94,6 +94,18 @@ class FabricState:
     reachable: bool = False
     curve: list[tuple[int, float]] = field(default_factory=list)
     usable: float = 0.0
+    # Every unit measured, ignoring latency. `usable` equals this when no point
+    # exceeded tau, which is how a reader tells "clipped correctly" from "the bound
+    # never bit". Without the pair, a deadline nothing ever approaches looks identical
+    # to a deadline that is doing its job.
+    total: float = 0.0
+    clipped: float = 0.0
+    # The deadline `usable` was clipped against, and a second bound derived from the
+    # measured curve itself at a stated percentile. The first is what the model asks
+    # for; the second is what this fabric can promise. They are different numbers on
+    # purpose, and collapsing them would hide which is which.
+    tau_ns: int = 0
+    derived_tau_ns: int = 0
 
 
 @dataclass
@@ -188,6 +200,11 @@ class ReaderState:
     retry: int = 0
     fraction: float = 0.0
     budget_ns: int = 0
+    # The rate the budget is expressed in, and the window it was scaled by. Kept
+    # alongside `budget_ns` so a reader can check `cpu_ns <= budget_ns` without
+    # having to know which of the two quantities is the rate and which the total.
+    budget_rate_ns: int = 0
+    window_s: float = 0.0
     cutoff_ns: int = 0
     cell: str = "LG"
     # A default must carry a reason, because `validate()` rejects `not_run` with
@@ -237,6 +254,22 @@ class Bundle:
     schema_version: int = SCHEMA_VERSION
     updated: str = ""
     ticks: int = 0
+
+    # Which process wrote this document.
+    #
+    # The bundle carried no writer identity at all, so when the deadline appeared in one
+    # reading and was absent in the next there was no way to tell whether those were the
+    # same daemon, a restart, or a stale file. That ambiguity cost several investigation
+    # rounds: `tick_plane assembling 1 deadline(s)` and `received 0 deadline(s)` are both
+    # true if they describe different processes, and nothing on disk distinguished them.
+    #
+    # `pid` and `started_at` are enough to answer "is this the daemon I just started?".
+    # `tick` is already above, and `instance` is a random per-process token so a reused
+    # pid after a restart cannot masquerade as the same writer.
+    pid: int = 0
+    started_at: str = ""
+    instance: str = ""
+
     foreground: str | None = None
     foreground_class: str | None = None
     k_pi: int = 0
@@ -293,6 +326,19 @@ class Bundle:
     # The lawful transport channel. Moves work into the fabric under the same
     # constraints, and reports what actually happened rather than claiming growth.
     siphon: SiphonState = field(default_factory=SiphonState)
+
+    # What `cpu.weight` actually reads after the plane wrote it, and the bounded
+    # contention experiment that shows the weight arbitrates. `applied` alone cannot
+    # answer "is the machine calmer"; this can.
+    #
+    #   {"weights": {cgroup: weight read back from the kernel},
+    #    "arbitration": {...tools/weight_experiment.py result...} | None,
+    #    "reason": "" }
+    #
+    # `arbitration` is None until the experiment has run, and carries its own
+    # `verdict` -- including "the weight does NOT bind" -- so a negative result is
+    # reported rather than omitted.
+    policy: dict[str, Any] = field(default_factory=dict)
 
     # ---- validation ------------------------------------------------------
 
@@ -591,3 +637,26 @@ def write(bundle: Bundle, bundle_path: str, model_path: str) -> None:
         with open(tmp, "w", encoding="utf-8") as handle:
             handle.write(text)
         os.replace(tmp, path)
+
+    # Publish the reading contract beside the bundle. The daemon owns the bundle, so it
+    # owns the rules for reading it; writing them here means every consumer can read one
+    # document instead of hardcoding its own copy, which is how the bar and the TUI came
+    # to disagree at exactly 100% of budget. A missing source contract is not fatal --
+    # the daemon keeps ticking -- but it is recorded, because a consumer falling back to
+    # its compiled defaults is exactly the drift this exists to prevent.
+    if CONTRACT_SOURCE and os.path.exists(CONTRACT_SOURCE):
+        try:
+            with open(CONTRACT_SOURCE, encoding="utf-8") as handle:
+                contract_text = handle.read()
+            json.loads(contract_text)  # refuse to publish something unparseable
+            contract_path = os.path.join(os.path.dirname(bundle_path) or ".", "contract.json")
+            tmp = contract_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(contract_text)
+            os.replace(tmp, contract_path)
+        except (OSError, ValueError):
+            pass
+
+
+# Where the reading contract is read from. Installed next to this module by apply.sh.
+CONTRACT_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contract.json")
