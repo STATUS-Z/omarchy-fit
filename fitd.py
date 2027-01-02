@@ -535,6 +535,15 @@ class Fit:
         deadlines = {}
         if self.foreground:
             deadlines[self.foreground] = config.DEADLINE_NS
+
+        # Name what was actually assembled, while an override is configured. The daemon
+        # logs `foreground_pid() -> 5754 (override '5754')` every tick and the plane
+        # still reported "received 0 deadline(s)", so the loss is between this line and
+        # the plane. Printing both ends turns that from an inference into a fact.
+        if os.environ.get("OMARCHY_FIT_FOREGROUND_PID"):
+            print(f"omarchy-fit: tick_plane assembling {len(deadlines)} deadline(s) "
+                  f"from self.foreground={self.foreground!r}",
+                  file=sys.stderr, flush=True)
         try:
             self.delta = self.plane.tick(
                 weights, self.cgroup_of, deadlines, self.graph
